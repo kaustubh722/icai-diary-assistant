@@ -32,7 +32,14 @@
       if (!candidate || visited.has(candidate)) return null;
       visited.add(candidate);
       try {
-        if (candidate.document.querySelector("#taskDate")) return candidate;
+        const normalDate = candidate.document.querySelector("#taskDate");
+        const rejectedDate = candidate.document.querySelector("#updatedDate");
+        if (
+          normalDate?.getClientRects().length ||
+          rejectedDate?.getClientRects().length
+        ) {
+          return candidate;
+        }
         for (let index = 0; index < candidate.frames.length; index += 1) {
           const found = findDiaryWindow(candidate.frames[index], visited);
           if (found) return found;
@@ -46,7 +53,7 @@
     const diaryWindow = findDiaryWindow(window, new Set());
     if (!diaryWindow) {
       window.alert(
-        "Open the ICAI E-Diary Home page after signing in, then click the bookmark again.",
+        "Open the ICAI E-Diary Home or rejected-diary correction page, then click the bookmark again.",
       );
       return;
     }
@@ -72,6 +79,63 @@
       new Promise((resolve) => diaryWindow.setTimeout(resolve, milliseconds));
     const isVisible = (element) =>
       Boolean(element && element.getClientRects().length);
+    const rejectedMode = isVisible(document.querySelector("#updatedDate"));
+    const form = rejectedMode
+      ? {
+          mode: "rejected",
+          fortnight: "#editFortnight",
+          month: "#editMonth",
+          year: "#editYear",
+          date: "#updatedDate",
+          duration: "#updatedDuration",
+          task: "#updatedTask",
+          subtaskButton: "#editpage_subtaskbtn",
+          subtaskList: "#editpagesubTaskList",
+          otherTask: "#editpage_other_task",
+          save: "#submitEditPagetaskData",
+          tableBody: "#editTaskPageFortnightTable",
+          finalSubmit: "#submitFortnightEditData",
+        }
+      : {
+          mode: "normal",
+          fortnight: "#taskFortnight",
+          month: "#taskMonth",
+          year: "#taskYear",
+          date: "#taskDate",
+          duration: "#taskDuration",
+          task: "#taskName",
+          subtaskButton: "#openSubTasks",
+          subtaskList: "#subTaskList",
+          otherTask: "#other_task",
+          save: null,
+          tableBody: null,
+          finalSubmit: null,
+        };
+    const memberComment = rejectedMode
+      ? document.querySelector("#memberComments")?.textContent
+          ?.replace(/\s+/g, " ")
+          .trim() ?? ""
+      : "";
+    const modeCopy = rejectedMode
+      ? {
+          eyebrow: "ICAI · rejected diary correction",
+          settings:
+            "Rebuild the rejected fortnight below. Entries are saved as revised rows, but final resubmission stays manual.",
+          preview:
+            "Existing mismatches are left untouched. This assistant never clicks the final Submit button.",
+          confirm:
+            "This saves revised rows only. It does not resubmit the rejected fortnight.",
+          success: "Final resubmission not submitted.",
+        }
+      : {
+          eyebrow: "ICAI · private browser helper",
+          settings:
+            "Set the usual full-day work once. Nothing is saved to ICAI until you review the exact dates.",
+          preview:
+            "Existing mismatches are left untouched. Future dates and fortnight submission are outside this assistant.",
+          confirm: "This does not submit the fortnight.",
+          success: "Fortnight not submitted.",
+        };
     const formatDate = (date) =>
       [
         String(date.getDate()).padStart(2, "0"),
@@ -118,7 +182,7 @@
     }
 
     function taskOptions() {
-      const select = document.querySelector("#taskName");
+      const select = document.querySelector(form.task);
       return Array.from(select?.options ?? [])
         .map((option) => ({
           label: option.textContent.replace(/\s+/g, " ").trim(),
@@ -129,10 +193,10 @@
 
     function readPeriod() {
       const fortnightText =
-        document.querySelector("#taskFortnight")?.value?.trim() ?? "";
+        document.querySelector(form.fortnight)?.value?.trim() ?? "";
       const monthName =
-        document.querySelector("#taskMonth")?.value?.trim().toUpperCase() ?? "";
-      const year = Number(document.querySelector("#taskYear")?.value);
+        document.querySelector(form.month)?.value?.trim().toUpperCase() ?? "";
+      const year = Number(document.querySelector(form.year)?.value);
       const month = MONTHS.indexOf(monthName) + 1;
       const fortnight = Number((fortnightText.match(/[12]/) ?? [])[0]);
       if (!month || !year || !fortnight) {
@@ -152,19 +216,25 @@
     }
 
     function readRows() {
+      const configuredBody = form.tableBody
+        ? document.querySelector(form.tableBody)
+        : null;
       const tables = Array.from(document.querySelectorAll("table")).filter(
         isVisible,
       );
-      const table = tables.find((candidate) => {
-        const headings = Array.from(candidate.querySelectorAll("th")).map(
-          (cell) => cell.textContent.replace(/\s+/g, " ").trim(),
-        );
-        return ["Date", "Duration", "Task", "SubTask"].every((heading) =>
-          headings.includes(heading),
-        );
-      });
+      const table =
+        configuredBody?.closest("table") ??
+        tables.find((candidate) => {
+          const headings = Array.from(candidate.querySelectorAll("th")).map(
+            (cell) => cell.textContent.replace(/\s+/g, " ").trim(),
+          );
+          return ["Date", "Duration", "Task", "SubTask"].every((heading) =>
+            headings.includes(heading),
+          );
+        });
       if (!table) return [];
-      return Array.from(table.querySelectorAll("tbody tr"))
+      const rowSource = configuredBody ?? table.querySelector("tbody");
+      return Array.from(rowSource?.querySelectorAll("tr") ?? [])
         .filter(isVisible)
         .map((row) => {
           const cells = Array.from(row.querySelectorAll("td")).map((cell) =>
@@ -367,8 +437,8 @@
     }
 
     async function chooseSubtask(entry) {
-      const picker = document.querySelector("#openSubTasks");
-      const list = document.querySelector("#subTaskList");
+      const picker = document.querySelector(form.subtaskButton);
+      const list = document.querySelector(form.subtaskList);
       if (!picker || !list) {
         throw new Error("ICAI's subtask control could not be found.");
       }
@@ -420,10 +490,10 @@
     async function saveEntry(entry) {
       closeResponseModal();
       const before = readRows().length;
-      const date = document.querySelector("#taskDate");
-      const duration = document.querySelector("#taskDuration");
-      const task = document.querySelector("#taskName");
-      const otherTask = document.querySelector("#other_task");
+      const date = document.querySelector(form.date);
+      const duration = document.querySelector(form.duration);
+      const task = document.querySelector(form.task);
+      const otherTask = document.querySelector(form.otherTask);
       if (!date || !duration || !task || !otherTask) {
         throw new Error("ICAI's diary form has changed. No entry was saved.");
       }
@@ -434,14 +504,28 @@
       await chooseSubtask(entry);
       setValue(otherTask, entry.otherTask ?? "");
 
-      const saveButtons = Array.from(document.querySelectorAll("button")).filter(
-        (button) =>
-          isVisible(button) && normalize(button.textContent) === "save",
-      );
+      const saveButtons = form.save
+        ? [document.querySelector(form.save)].filter(
+            (button) =>
+              isVisible(button) && normalize(button.textContent) === "save",
+          )
+        : Array.from(document.querySelectorAll("button")).filter(
+            (button) =>
+              isVisible(button) && normalize(button.textContent) === "save",
+          );
       if (saveButtons.length !== 1) {
         throw new Error(
           `Expected one visible ICAI Save button; found ${saveButtons.length}.`,
         );
+      }
+      const finalSubmit = form.finalSubmit
+        ? document.querySelector(form.finalSubmit)
+        : null;
+      if (
+        saveButtons[0] === finalSubmit ||
+        saveButtons[0].id === "submitFortnightEditData"
+      ) {
+        throw new Error("Safety stop: the final Submit button was selected.");
       }
       saveButtons[0].click();
 
@@ -781,7 +865,7 @@
         <div class="scroll">
           <header>
             <div>
-              <p class="eyebrow">ICAI · private browser helper</p>
+              <p class="eyebrow">${escapeHtml(modeCopy.eyebrow)}</p>
               <h1 id="diary-title">Diary desk</h1>
               <div class="period">${escapeHtml(period.monthName)} · Fortnight ${period.fortnight} · ${period.year}</div>
             </div>
@@ -789,7 +873,8 @@
           </header>
           <main>
             <section class="section active" data-section="settings">
-              <p class="intro">Set the usual full-day work once. Nothing is saved to ICAI until you review the exact dates.</p>
+              <p class="intro">${escapeHtml(modeCopy.settings)}</p>
+              ${rejectedMode ? `<div class="notice"><strong>Member comment:</strong> ${escapeHtml(memberComment || "No comment provided.")}</div>` : ""}
               <div class="rules">
                 <div class="rule">
                   <span class="rule-tag">Mon–Fri</span>
@@ -843,7 +928,7 @@
 
             <section class="section" data-section="preview">
               <h2>Review before saving</h2>
-              <p class="intro">Existing mismatches are left untouched. Future dates and fortnight submission are outside this assistant.</p>
+              <p class="intro">${escapeHtml(modeCopy.preview)}</p>
               <div class="metrics">
                 <div class="metric"><strong data-metric="add">0</strong><span>to add</span></div>
                 <div class="metric"><strong data-metric="correct">0</strong><span>already right</span></div>
@@ -1031,7 +1116,7 @@
     query('[data-action="save"]').addEventListener("click", async () => {
       if (!currentPlan?.add.length) return;
       const confirmed = diaryWindow.confirm(
-        `Save ${currentPlan.add.length} diary ${currentPlan.add.length === 1 ? "entry" : "entries"} to ICAI?\n\nThis does not submit the fortnight.`,
+        `Save ${currentPlan.add.length} diary ${currentPlan.add.length === 1 ? "entry" : "entries"} to ICAI?\n\n${modeCopy.confirm}`,
       );
       if (!confirmed) return;
 
@@ -1053,7 +1138,7 @@
           bar.style.width = `${((index + 1) / currentPlan.add.length) * 100}%`;
         }
         status.classList.add("success");
-        status.textContent = `${currentPlan.add.length} ${currentPlan.add.length === 1 ? "entry" : "entries"} saved. Fortnight not submitted.`;
+        status.textContent = `${currentPlan.add.length} ${currentPlan.add.length === 1 ? "entry" : "entries"} saved. ${modeCopy.success}`;
         query('[data-role="progress-title"]').textContent = "Diary updated";
       } catch (caught) {
         status.classList.add("error");
