@@ -191,6 +191,391 @@
         .filter((option) => option.value && option.label);
     }
 
+    function subtaskOptions(settings) {
+      const configured = [
+        DEFAULTS.weekdaySubtask,
+        DEFAULTS.weekendSubtask,
+        settings.weekdaySubtask,
+        settings.weekendSubtask,
+        ...settings.exceptions.map((entry) => entry.subtask),
+      ];
+      const listed = Array.from(
+        document.querySelectorAll(`${form.subtaskList} li`),
+      ).map((item) => item.textContent.replace(/\s+/g, " ").trim());
+      const unique = new Map();
+      for (const label of [...listed, ...configured]) {
+        if (!label) continue;
+        const key = normalize(label);
+        if (!unique.has(key)) unique.set(key, label);
+      }
+      return Array.from(unique.values()).sort((left, right) =>
+        left.localeCompare(right, undefined, { sensitivity: "base" }),
+      );
+    }
+
+    function parseXml(text, label) {
+      const xml = new diaryWindow.DOMParser().parseFromString(
+        text,
+        "application/xml",
+      );
+      if (xml.querySelector("parsererror")) {
+        throw new Error(`${label} is not valid XML.`);
+      }
+      return xml;
+    }
+
+    function zipEntries(buffer) {
+      const view = new DataView(buffer);
+      const bytes = new Uint8Array(buffer);
+      const decoder = new TextDecoder("utf-8");
+      let endOffset = -1;
+      const searchStart = Math.max(0, bytes.length - 65557);
+      for (let offset = bytes.length - 22; offset >= searchStart; offset -= 1) {
+        if (view.getUint32(offset, true) === 0x06054b50) {
+          endOffset = offset;
+          break;
+        }
+      }
+      if (endOffset < 0) {
+        throw new Error("This is not a readable .xlsx file.");
+      }
+      const count = view.getUint16(endOffset + 10, true);
+      const centralSize = view.getUint32(endOffset + 12, true);
+      const centralOffset = view.getUint32(endOffset + 16, true);
+      if (
+        count > 200 ||
+        centralSize > 2_000_000 ||
+        centralOffset + centralSize > bytes.length
+      ) {
+        throw new Error("The workbook is too complex for this assistant.");
+      }
+      const entries = new Map();
+      let offset = centralOffset;
+      let expandedSize = 0;
+      for (let index = 0; index < count; index += 1) {
+        if (
+          offset + 46 > bytes.length ||
+          view.getUint32(offset, true) !== 0x02014b50
+        ) {
+          throw new Error("The workbook ZIP directory is damaged.");
+        }
+        const method = view.getUint16(offset + 10, true);
+        const compressedSize = view.getUint32(offset + 20, true);
+        const uncompressedSize = view.getUint32(offset + 24, true);
+        const nameLength = view.getUint16(offset + 28, true);
+        const extraLength = view.getUint16(offset + 30, true);
+        const commentLength = view.getUint16(offset + 32, true);
+        const localOffset = view.getUint32(offset + 42, true);
+        const nameStart = offset + 46;
+        const nameEnd = nameStart + nameLength;
+        if (nameEnd > bytes.length) {
+          throw new Error("The workbook contains an invalid ZIP entry.");
+        }
+        const name = decoder.decode(bytes.slice(nameStart, nameEnd));
+        if (name.includes("..") || name.startsWith("/")) {
+          throw new Error("The workbook contains an unsafe ZIP path.");
+        }
+        expandedSize += uncompressedSize;
+        if (expandedSize > 10_000_000) {
+          throw new Error("The workbook expands beyond the 10 MB safety limit.");
+        }
+        entries.set(name, {
+          method,
+          compressedSize,
+          uncompressedSize,
+          localOffset,
+        });
+        offset = nameEnd + extraLength + commentLength;
+      }
+      if (
+        Array.from(entries.keys()).some(
+          (name) =>
+            /vbaProject\.bin$/i.test(name) ||
+            name.startsWith("xl/externalLinks/"),
+        )
+      ) {
+        throw new Error("Macros and external workbook links are not accepted.");
+      }
+      return { entries, bytes, view, actualExpandedSize: 0 };
+    }
+
+    async function zipText(zip, name, required = true) {
+      const entry = zip.entries.get(name);
+      if (!entry) {
+        if (!required) return "";
+        throw new Error(`The workbook is missing ${name}.`);
+      }
+      const { view, bytes } = zip;
+      const offset = entry.localOffset;
+      if (
+        offset + 30 > bytes.length ||
+        view.getUint32(offset, true) !== 0x04034b50
+      ) {
+        throw new Error(`The ZIP entry ${name} is damaged.`);
+      }
+      const nameLength = view.getUint16(offset + 26, true);
+      const extraLength = view.getUint16(offset + 28, true);
+      const dataStart = offset + 30 + nameLength + extraLength;
+      const dataEnd = dataStart + entry.compressedSize;
+      if (dataEnd > bytes.length) {
+        throw new Error(`The ZIP entry ${name} is incomplete.`);
+      }
+      const compressed = bytes.slice(dataStart, dataEnd);
+      let expanded;
+      if (entry.method === 0) {
+        expanded = compressed;
+      } else if (entry.method === 8) {
+        if (typeof diaryWindow.DecompressionStream !== "function") {
+          throw new Error(
+            "Excel import requires a current Chrome or Edge browser.",
+          );
+        }
+        const stream = new diaryWindow.Blob([compressed])
+          .stream()
+          .pipeThrough(new diaryWindow.DecompressionStream("deflate-raw"));
+        const reader = stream.getReader();
+        const chunks = [];
+        let entrySize = 0;
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          entrySize += value.byteLength;
+          zip.actualExpandedSize += value.byteLength;
+          if (entrySize > 10_000_000 || zip.actualExpandedSize > 10_000_000) {
+            await reader.cancel();
+            throw new Error("The workbook expands beyond the 10 MB safety limit.");
+          }
+          chunks.push(value);
+        }
+        expanded = new Uint8Array(entrySize);
+        let writeOffset = 0;
+        for (const chunk of chunks) {
+          expanded.set(chunk, writeOffset);
+          writeOffset += chunk.byteLength;
+        }
+      } else {
+        throw new Error(`Unsupported ZIP compression in ${name}.`);
+      }
+      if (entry.method === 0) {
+        zip.actualExpandedSize += expanded.byteLength;
+        if (zip.actualExpandedSize > 10_000_000) {
+          throw new Error("The workbook expands beyond the 10 MB safety limit.");
+        }
+      }
+      if (expanded.length !== entry.uncompressedSize) {
+        throw new Error(`The ZIP entry ${name} failed its size check.`);
+      }
+      return new TextDecoder("utf-8", { fatal: true }).decode(expanded);
+    }
+
+    function workbookSheetPath(workbookXml, relationshipsXml, sheetName) {
+      const workbook = parseXml(workbookXml, "Workbook");
+      const relationships = parseXml(
+        relationshipsXml,
+        "Workbook relationships",
+      );
+      const sheet = Array.from(workbook.getElementsByTagName("sheet")).find(
+        (candidate) => normalize(candidate.getAttribute("name")) === normalize(sheetName),
+      );
+      if (!sheet) {
+        throw new Error(`The workbook needs a sheet named "${sheetName}".`);
+      }
+      const relationshipId =
+        sheet.getAttribute("r:id") ||
+        sheet.getAttributeNS(
+          "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+          "id",
+        );
+      const relationship = Array.from(
+        relationships.getElementsByTagName("Relationship"),
+      ).find((candidate) => candidate.getAttribute("Id") === relationshipId);
+      const target = relationship?.getAttribute("Target")?.replaceAll("\\", "/");
+      if (!target) {
+        throw new Error(`The "${sheetName}" sheet relationship is missing.`);
+      }
+      if (target.startsWith("/")) return target.slice(1);
+      return target.startsWith("xl/") ? target : `xl/${target}`;
+    }
+
+    function sharedStringValues(xmlText) {
+      if (!xmlText) return [];
+      const xml = parseXml(xmlText, "Shared strings");
+      return Array.from(xml.getElementsByTagName("si")).map((item) =>
+        Array.from(item.getElementsByTagName("t"))
+          .map((text) => text.textContent)
+          .join(""),
+      );
+    }
+
+    function worksheetCells(xmlText, sharedStrings, label) {
+      const xml = parseXml(xmlText, label);
+      const cells = new Map();
+      for (const cell of Array.from(xml.getElementsByTagName("c"))) {
+        const reference = cell.getAttribute("r");
+        if (!reference) continue;
+        const type = cell.getAttribute("t");
+        const formula = cell.getElementsByTagName("f").length > 0;
+        const valueElement = cell.getElementsByTagName("v")[0];
+        let value = "";
+        if (type === "inlineStr") {
+          value = Array.from(cell.getElementsByTagName("t"))
+            .map((text) => text.textContent)
+            .join("");
+        } else if (valueElement) {
+          value =
+            type === "s"
+              ? (sharedStrings[Number(valueElement.textContent)] ?? "")
+              : valueElement.textContent;
+        }
+        cells.set(reference, { value: String(value ?? "").trim(), formula });
+      }
+      return cells;
+    }
+
+    async function parseExcelSchedule(file, visiblePeriod) {
+      if (!/\.xlsx$/i.test(file.name)) {
+        throw new Error("Choose the .xlsx template. .xls and .xlsm are not accepted.");
+      }
+      if (!file.size || file.size > 2_000_000) {
+        throw new Error("The workbook must be smaller than 2 MB.");
+      }
+      const zip = zipEntries(await file.arrayBuffer());
+      const workbookXml = await zipText(zip, "xl/workbook.xml");
+      const relationshipsXml = await zipText(
+        zip,
+        "xl/_rels/workbook.xml.rels",
+      );
+      const diaryPath = workbookSheetPath(
+        workbookXml,
+        relationshipsXml,
+        "Diary",
+      );
+      const listsPath = workbookSheetPath(
+        workbookXml,
+        relationshipsXml,
+        "Lists",
+      );
+      const sharedStrings = sharedStringValues(
+        await zipText(zip, "xl/sharedStrings.xml", false),
+      );
+      const diaryCells = worksheetCells(
+        await zipText(zip, diaryPath),
+        sharedStrings,
+        "Diary sheet",
+      );
+      const listCells = worksheetCells(
+        await zipText(zip, listsPath),
+        sharedStrings,
+        "Lists sheet",
+      );
+      if (listCells.get("A1")?.value !== "ICAI_DIARY_TEMPLATE_V1") {
+        throw new Error("This is not the supported ICAI diary template.");
+      }
+      const monthName = diaryCells.get("B3")?.value.toUpperCase() ?? "";
+      const year = Number(diaryCells.get("D3")?.value);
+      const fortnightText = diaryCells.get("F3")?.value.toUpperCase() ?? "";
+      const month = MONTHS.indexOf(monthName) + 1;
+      const fortnight = Number((fortnightText.match(/[12]/) ?? [])[0]);
+      if (!month || !year || !fortnight) {
+        throw new Error("Choose Month, Year, and Fortnight in the workbook.");
+      }
+      if (
+        month !== visiblePeriod.month ||
+        year !== visiblePeriod.year ||
+        fortnight !== visiblePeriod.fortnight
+      ) {
+        throw new Error(
+          `Workbook is ${monthName} ${fortnightText} ${year}; this ICAI page is ${visiblePeriod.monthName} F${visiblePeriod.fortnight} ${visiblePeriod.year}.`,
+        );
+      }
+      const availableTasks = new Set(
+        taskOptions().map((option) => normalize(option.label)),
+      );
+      const monthEnd = new Date(year, month, 0).getDate();
+      const entries = [];
+      const byDate = new Map();
+      for (let row = 7; row <= 38; row += 1) {
+        const dayIndex = Math.floor((row - 7) / 2) + 1;
+        const day = fortnight === 1 ? dayIndex : dayIndex + 15;
+        const withinFortnight = fortnight === 1 ? dayIndex <= 15 : day <= monthEnd;
+        const date =
+          withinFortnight
+            ? `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`
+            : "";
+        const isFirstSlot = (row - 7) % 2 === 0;
+        const durationCell = diaryCells.get(`C${row}`);
+        const taskCell = diaryCells.get(`D${row}`);
+        const subtaskCell = diaryCells.get(`E${row}`);
+        const noteCell = diaryCells.get(`F${row}`);
+        const fallbackTask =
+          new Date(year, month - 1, day).getDay() % 6 === 0
+            ? "Weekoff"
+            : "Assurance Services";
+        const fallbackSubtask =
+          fallbackTask === "Weekoff" ? "Week Off" : "Business Consulting";
+        const durationLabel =
+          durationCell?.value ||
+          (date && isFirstSlot && durationCell?.formula ? "Full Day" : "");
+        const task =
+          taskCell?.value ||
+          (durationLabel && taskCell?.formula ? fallbackTask : "");
+        const subtask =
+          subtaskCell?.value ||
+          (durationLabel && subtaskCell?.formula ? fallbackSubtask : "");
+        const otherTask = noteCell?.value ?? "";
+        if (!date) {
+          if (durationLabel || task || subtask || otherTask) {
+            throw new Error(`Row ${row}: remove entries outside this month.`);
+          }
+          continue;
+        }
+        if (!durationLabel && !task && !subtask && !otherTask) continue;
+        if (!durationLabel || !task || !subtask) {
+          throw new Error(`Row ${row}: Duration, Task, and Subtask are required.`);
+        }
+        const duration =
+          normalize(durationLabel) === "full day"
+            ? 1
+            : normalize(durationLabel) === "half day"
+              ? 0.5
+              : 0;
+        if (!duration) {
+          throw new Error(`Row ${row}: Duration must be Full Day or Half Day.`);
+        }
+        if (!availableTasks.has(normalize(task))) {
+          throw new Error(`Row ${row}: Task "${task}" is not available on ICAI.`);
+        }
+        if (task.length > 120 || subtask.length > 160 || otherTask.length > 250) {
+          throw new Error(`Row ${row}: an entry is longer than the safety limit.`);
+        }
+        const entry = { date, duration, task, subtask, otherTask };
+        entries.push(entry);
+        const dayEntries = byDate.get(date) ?? [];
+        dayEntries.push(entry);
+        byDate.set(date, dayEntries);
+      }
+      const startDay = fortnight === 1 ? 1 : 16;
+      const endDay = fortnight === 1 ? 15 : monthEnd;
+      for (let day = startDay; day <= endDay; day += 1) {
+        const date = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+        const dayEntries = byDate.get(date) ?? [];
+        const total = dayEntries.reduce(
+          (sum, entry) => sum + entry.duration,
+          0,
+        );
+        if (total !== 1) {
+          throw new Error(
+            `${fromIsoDate(date)} totals ${total || 0} day. Use one Full Day row or two Half Day rows.`,
+          );
+        }
+      }
+      return {
+        fileName: file.name,
+        entries,
+        period: { monthName, year, fortnight },
+      };
+    }
+
     function readPeriod() {
       const fortnightText =
         document.querySelector(form.fortnight)?.value?.trim() ?? "";
@@ -233,6 +618,14 @@
           );
         });
       if (!table) return [];
+      const headings = Array.from(table.querySelectorAll("th")).map((cell) =>
+        normalize(cell.textContent),
+      );
+      const otherTaskIndex = headings.findIndex((heading) =>
+        ["other task", "other task note", "other task details"].includes(
+          heading,
+        ),
+      );
       const rowSource = configuredBody ?? table.querySelector("tbody");
       return Array.from(rowSource?.querySelectorAll("tr") ?? [])
         .filter(isVisible)
@@ -245,20 +638,39 @@
             duration: Number(cells[1]),
             task: cells[2] ?? "",
             subtask: cells[3] ?? "",
+            otherTask:
+              otherTaskIndex >= 0 ? (cells[otherTaskIndex] ?? "") : null,
           };
         })
         .filter((row) => /^\d{2}\/\d{2}\/\d{4}$/.test(row.date));
     }
 
-    function entryKey(entry) {
+    function visibleEntryKey(entry) {
       return [
+        entry.date,
         Number(entry.duration),
         normalize(entry.task),
         normalize(entry.subtask),
       ].join("|");
     }
 
-    function buildPlan(settings, period, existingRows) {
+    function entriesMatch(candidate, desired) {
+      if (
+        Number(candidate.duration) !== Number(desired.duration) ||
+        normalize(candidate.task) !== normalize(desired.task) ||
+        normalize(candidate.subtask) !== normalize(desired.subtask)
+      ) {
+        return false;
+      }
+      const desiredNote = normalize(desired.otherTask);
+      if (!desiredNote) return true;
+      return (
+        candidate.otherTask !== null &&
+        normalize(candidate.otherTask) === desiredNote
+      );
+    }
+
+    function buildPlan(settings, period, existingRows, scheduleEntries = null) {
       const bounds = periodBounds(period);
       const today = new Date();
       today.setHours(0, 0, 0, 0);
@@ -271,7 +683,8 @@
         rows.push(row);
         existingByDate.set(row.date, rows);
       }
-      for (const exception of settings.exceptions) {
+      const desiredEntries = scheduleEntries ?? settings.exceptions;
+      for (const exception of desiredEntries) {
         const date = fromIsoDate(exception.date);
         const entries = exceptionsByDate.get(date) ?? [];
         entries.push({
@@ -338,7 +751,7 @@
 
         for (const entry of desired) {
           const matchingIndex = remaining.findIndex(
-            (candidate) => entryKey(candidate) === entryKey(entry),
+            (candidate) => entriesMatch(candidate, entry),
           );
           if (matchingIndex >= 0) remaining.splice(matchingIndex, 1);
           else missing.push({ date, ...entry });
@@ -487,9 +900,26 @@
       if (isVisible(list)) picker.click();
     }
 
+    async function preflightEntryChoices(entries) {
+      const task = document.querySelector(form.task);
+      if (!task) throw new Error("ICAI's task control could not be found.");
+      const unique = new Map();
+      for (const entry of entries) {
+        const key = `${normalize(entry.task)}|${normalize(entry.subtask)}`;
+        if (!unique.has(key)) unique.set(key, entry);
+      }
+      for (const entry of unique.values()) {
+        chooseSelectLabel(task, entry.task, "Task");
+        await chooseSubtask(entry);
+      }
+    }
+
     async function saveEntry(entry) {
       closeResponseModal();
-      const before = readRows().length;
+      const targetKey = visibleEntryKey(entry);
+      const beforeMatches = readRows().filter(
+        (row) => visibleEntryKey(row) === targetKey,
+      ).length;
       const date = document.querySelector(form.date);
       const duration = document.querySelector(form.duration);
       const task = document.querySelector(form.task);
@@ -531,7 +961,8 @@
 
       await waitFor(
         () => isVisible(document.querySelector("#showResponseModal")) ||
-          readRows().length > before,
+          readRows().filter((row) => visibleEntryKey(row) === targetKey).length >
+            beforeMatches,
         15000,
         `ICAI did not respond while saving ${entry.date}.`,
       );
@@ -540,9 +971,11 @@
         throw new Error(`ICAI rejected ${entry.date}: ${message}`);
       }
       await waitFor(
-        () => readRows().length > before,
+        () =>
+          readRows().filter((row) => visibleEntryKey(row) === targetKey).length >
+          beforeMatches,
         10000,
-        `The saved row for ${entry.date} could not be verified.`,
+        `The exact saved row for ${entry.date} could not be verified.`,
       );
     }
 
@@ -554,12 +987,19 @@
     const root = host.attachShadow({ mode: "open" });
     const options = taskOptions();
     const settings = readSettings();
+    const subtasks = subtaskOptions(settings);
     const period = readPeriod();
     const bounds = periodBounds(period);
     const optionHtml = options
       .map(
         (option) =>
           `<option value="${escapeHtml(option.label)}">${escapeHtml(option.label)}</option>`,
+      )
+      .join("");
+    const subtaskOptionHtml = subtasks
+      .map(
+        (subtask) =>
+          `<option value="${escapeHtml(subtask)}">${escapeHtml(subtask)}</option>`,
       )
       .join("");
 
@@ -642,6 +1082,67 @@
           margin: 0 0 18px;
           color: #59636a;
           font-size: 13px;
+        }
+        [hidden] { display: none !important; }
+        .mode-switch {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          gap: 4px;
+          margin: 0 0 14px;
+          padding: 4px;
+          background: #e8dfcf;
+          border: 1px solid #d5c8af;
+          border-radius: 5px;
+        }
+        .mode-button {
+          min-height: 38px;
+          padding: 8px 10px;
+          color: #59636a;
+          background: transparent;
+          border: 0;
+          border-radius: 3px;
+          font: 800 12px/1.2 Aptos, "Segoe UI", sans-serif;
+          cursor: pointer;
+        }
+        .mode-button.active {
+          color: var(--ink);
+          background: #fffdf8;
+          box-shadow: 0 1px 4px rgba(23,36,46,.14);
+        }
+        .excel-panel {
+          padding: 15px;
+          background: rgba(255,255,255,.56);
+          border: 1px solid var(--line);
+          border-radius: 10px 3px 10px 3px;
+        }
+        .excel-panel h3 { margin: 0 0 7px; font-size: 16px; }
+        .excel-panel p { margin: 0 0 12px; color: #59636a; font-size: 12px; }
+        .template-link {
+          display: inline-block;
+          margin-bottom: 12px;
+          color: var(--green);
+          font-size: 12px;
+          font-weight: 800;
+        }
+        .file-picker {
+          margin: 0;
+          padding: 14px;
+          text-align: center;
+          color: var(--ink);
+          background: #fffdf8;
+          border: 1px dashed #9d8e72;
+          border-radius: 3px;
+          cursor: pointer;
+          text-transform: none;
+          letter-spacing: normal;
+        }
+        .file-picker:hover { border-color: var(--green); }
+        .file-state {
+          min-height: 18px;
+          margin-top: 9px;
+          color: #59636a;
+          font-size: 12px;
+          font-weight: 700;
         }
         .rules { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
         .rule {
@@ -875,53 +1376,72 @@
             <section class="section active" data-section="settings">
               <p class="intro">${escapeHtml(modeCopy.settings)}</p>
               ${rejectedMode ? `<div class="notice"><strong>Member comment:</strong> ${escapeHtml(memberComment || "No comment provided.")}</div>` : ""}
-              <div class="rules">
-                <div class="rule">
-                  <span class="rule-tag">Mon–Fri</span>
-                  <label>Task
-                    <select data-field="weekdayTask">${optionHtml}</select>
-                  </label>
-                  <label>Subtask
-                    <input data-field="weekdaySubtask" value="${escapeHtml(settings.weekdaySubtask)}">
-                  </label>
-                </div>
-                <div class="rule">
-                  <span class="rule-tag">Sat–Sun</span>
-                  <label>Task
-                    <select data-field="weekendTask">${optionHtml}</select>
-                  </label>
-                  <label>Subtask
-                    <input data-field="weekendSubtask" value="${escapeHtml(settings.weekendSubtask)}">
-                  </label>
-                </div>
+              <div class="mode-switch" role="tablist" aria-label="Diary input method">
+                <button class="mode-button active" type="button" role="tab" aria-selected="true" data-input-mode="quick">Quick fill</button>
+                <button class="mode-button" type="button" role="tab" aria-selected="false" data-input-mode="excel">Excel schedule</button>
               </div>
-              <details>
-                <summary>Exceptions · leave or half-days</summary>
-                <div class="exception-form">
-                  <div class="exception-grid">
-                    <label>Date
-                      <input type="date" data-field="exceptionDate" min="${toIsoDate(formatDate(bounds.start))}" max="${toIsoDate(formatDate(bounds.end))}">
+              <div data-input-panel="quick">
+                <div class="rules">
+                  <div class="rule">
+                    <span class="rule-tag">Mon–Fri</span>
+                    <label>Task
+                      <select data-field="weekdayTask">${optionHtml}</select>
                     </label>
-                    <label>Duration
-                      <select data-field="exceptionDuration">
-                        <option value="1">Full day</option>
-                        <option value="0.5">Half day</option>
-                      </select>
+                    <label>Subtask
+                      <select data-field="weekdaySubtask">${subtaskOptionHtml}</select>
                     </label>
                   </div>
-                  <label>Task
-                    <select data-field="exceptionTask">${optionHtml}</select>
-                  </label>
-                  <label>Subtask
-                    <input data-field="exceptionSubtask" placeholder="Exactly as ICAI shows it">
-                  </label>
-                  <label>Other task note
-                    <input data-field="exceptionOther" placeholder="Optional">
-                  </label>
-                  <button class="secondary wide" type="button" data-action="add-exception">Add exception</button>
-                  <div class="exception-list" data-role="exceptions"></div>
+                  <div class="rule">
+                    <span class="rule-tag">Sat–Sun</span>
+                    <label>Task
+                      <select data-field="weekendTask">${optionHtml}</select>
+                    </label>
+                    <label>Subtask
+                      <select data-field="weekendSubtask">${subtaskOptionHtml}</select>
+                    </label>
+                  </div>
                 </div>
-              </details>
+                <details>
+                  <summary>Exceptions · leave or half-days</summary>
+                  <div class="exception-form">
+                    <div class="exception-grid">
+                      <label>Date
+                        <input type="date" data-field="exceptionDate" min="${toIsoDate(formatDate(bounds.start))}" max="${toIsoDate(formatDate(bounds.end))}">
+                      </label>
+                      <label>Duration
+                        <select data-field="exceptionDuration">
+                          <option value="1">Full day</option>
+                          <option value="0.5">Half day</option>
+                        </select>
+                      </label>
+                    </div>
+                    <label>Task
+                      <select data-field="exceptionTask">${optionHtml}</select>
+                    </label>
+                    <label>Subtask
+                      <select data-field="exceptionSubtask">
+                        <option value="">Select subtask</option>
+                        ${subtaskOptionHtml}
+                      </select>
+                    </label>
+                    <label>Other task note
+                      <input data-field="exceptionOther" placeholder="Optional">
+                    </label>
+                    <button class="secondary wide" type="button" data-action="add-exception">Add exception</button>
+                    <div class="exception-list" data-role="exceptions"></div>
+                  </div>
+                </details>
+              </div>
+              <div class="excel-panel" data-input-panel="excel" hidden>
+                <h3>Use a day-by-day workbook</h3>
+                <p>Best for mixed tasks or two half-day assignments. The file stays in this browser.</p>
+                <a class="template-link" href="https://kaustubhkokadwar721-alt.github.io/icai-diary-assistant/ICAI-Diary-Template.xlsx" target="_blank" rel="noopener">Download Excel template ↗</a>
+                <label class="file-picker">
+                  Choose completed .xlsx file
+                  <input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-field="excelFile" hidden>
+                </label>
+                <div class="file-state" data-role="excel-state">No workbook selected.</div>
+              </div>
               <div class="status error" data-role="settings-error" hidden></div>
               <button class="primary wide" type="button" data-action="preview">Preview this fortnight →</button>
             </section>
@@ -973,11 +1493,62 @@
       if (matching) select.value = matching.value;
     };
     setSelect("weekdayTask", settings.weekdayTask);
+    setSelect("weekdaySubtask", settings.weekdaySubtask);
     setSelect("weekendTask", settings.weekendTask);
+    setSelect("weekendSubtask", settings.weekendSubtask);
     setSelect("exceptionTask", settings.weekdayTask);
 
     let currentSettings = settings;
     let currentPlan = null;
+    let inputMode = "quick";
+    let importedSchedule = null;
+
+    function showInputMode(mode) {
+      inputMode = mode;
+      for (const button of queryAll("[data-input-mode]")) {
+        const active = button.dataset.inputMode === mode;
+        button.classList.toggle("active", active);
+        button.setAttribute("aria-selected", String(active));
+      }
+      for (const panel of queryAll("[data-input-panel]")) {
+        panel.hidden = panel.dataset.inputPanel !== mode;
+      }
+      const error = query('[data-role="settings-error"]');
+      error.hidden = true;
+      error.textContent = "";
+    }
+
+    for (const button of queryAll("[data-input-mode]")) {
+      button.addEventListener("click", () =>
+        showInputMode(button.dataset.inputMode),
+      );
+    }
+
+    query('[data-field="excelFile"]').addEventListener(
+      "change",
+      async (event) => {
+        const input = event.currentTarget;
+        const file = input.files?.[0];
+        const state = query('[data-role="excel-state"]');
+        const error = query('[data-role="settings-error"]');
+        importedSchedule = null;
+        if (!file) {
+          state.textContent = "No workbook selected.";
+          return;
+        }
+        state.textContent = `Checking ${file.name}…`;
+        error.hidden = true;
+        try {
+          importedSchedule = await parseExcelSchedule(file, period);
+          state.textContent = `${file.name} ready · ${importedSchedule.entries.length} rows checked.`;
+        } catch (caught) {
+          input.value = "";
+          state.textContent = "Workbook not accepted.";
+          error.hidden = false;
+          error.textContent = caught.message;
+        }
+      },
+    );
 
     function renderExceptions() {
       const container = query('[data-role="exceptions"]');
@@ -1048,23 +1619,34 @@
     query('[data-action="preview"]').addEventListener("click", () => {
       const error = query('[data-role="settings-error"]');
       try {
-        currentSettings = {
-          ...currentSettings,
-          weekdayTask: query('[data-field="weekdayTask"]').value,
-          weekdaySubtask: query('[data-field="weekdaySubtask"]').value.trim(),
-          weekendTask: query('[data-field="weekendTask"]').value,
-          weekendSubtask: query('[data-field="weekendSubtask"]').value.trim(),
-        };
-        if (
-          !currentSettings.weekdayTask ||
-          !currentSettings.weekdaySubtask ||
-          !currentSettings.weekendTask ||
-          !currentSettings.weekendSubtask
-        ) {
-          throw new Error("Both usual rules need a task and subtask.");
+        if (inputMode === "excel") {
+          if (!importedSchedule) {
+            throw new Error("Choose and validate the completed Excel template first.");
+          }
+        } else {
+          currentSettings = {
+            ...currentSettings,
+            weekdayTask: query('[data-field="weekdayTask"]').value,
+            weekdaySubtask: query('[data-field="weekdaySubtask"]').value.trim(),
+            weekendTask: query('[data-field="weekendTask"]').value,
+            weekendSubtask: query('[data-field="weekendSubtask"]').value.trim(),
+          };
+          if (
+            !currentSettings.weekdayTask ||
+            !currentSettings.weekdaySubtask ||
+            !currentSettings.weekendTask ||
+            !currentSettings.weekendSubtask
+          ) {
+            throw new Error("Both usual rules need a task and subtask.");
+          }
+          writeSettings(currentSettings);
         }
-        writeSettings(currentSettings);
-        currentPlan = buildPlan(currentSettings, period, readRows());
+        currentPlan = buildPlan(
+          currentSettings,
+          period,
+          readRows(),
+          inputMode === "excel" ? importedSchedule.entries : null,
+        );
         error.hidden = true;
 
         query('[data-metric="add"]').textContent = currentPlan.add.length;
@@ -1115,6 +1697,17 @@
 
     query('[data-action="save"]').addEventListener("click", async () => {
       if (!currentPlan?.add.length) return;
+      const saveButton = query('[data-action="save"]');
+      saveButton.disabled = true;
+      try {
+        await preflightEntryChoices(currentPlan.add);
+      } catch (caught) {
+        query('[data-role="notices"]').innerHTML =
+          `<div class="notice error"><strong>Nothing saved:</strong> ${escapeHtml(caught.message)}</div>`;
+        saveButton.disabled = false;
+        return;
+      }
+      saveButton.disabled = false;
       const confirmed = diaryWindow.confirm(
         `Save ${currentPlan.add.length} diary ${currentPlan.add.length === 1 ? "entry" : "entries"} to ICAI?\n\n${modeCopy.confirm}`,
       );

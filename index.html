@@ -4,281 +4,644 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light">
-    <title>ICAI Diary Assistant · Install</title>
+    <meta name="theme-color" content="#173b34">
+    <title>ICAI E-Diary Assistant · Install</title>
     <style>
       :root {
-        --ink: #18252e;
-        --green: #1f6a56;
-        --paper: #f4efe3;
-        --line: #cdbf9f;
-        --cream: #fffaf0;
+        --ink: #172521;
+        --muted: #52635d;
+        --green: #185c49;
+        --green-dark: #103f34;
+        --green-soft: #dfece6;
+        --paper: #f5f1e8;
+        --paper-deep: #ebe3d4;
+        --white: #fffdf8;
+        --rule: #b9ac93;
+        --amber: #a55e16;
+        --shadow: 0 24px 60px rgba(23, 37, 33, .12);
       }
+
       * { box-sizing: border-box; }
-      html, body { min-height: 100%; }
+      html { scroll-behavior: smooth; }
       body {
+        min-width: 300px;
         min-height: 100vh;
-        min-height: 100dvh;
         margin: 0;
-        overflow-x: hidden;
         color: var(--ink);
         background:
-          radial-gradient(circle at 12% 18%, rgba(31,106,86,.14), transparent 24rem),
-          linear-gradient(90deg, transparent 49.8%, rgba(24,37,46,.035) 50%, transparent 50.2%),
+          linear-gradient(rgba(23, 37, 33, .035) 1px, transparent 1px),
           var(--paper);
-        font: 16px/1.55 Aptos, "Segoe UI", sans-serif;
+        background-size: 100% 32px;
+        font: 500 16px/1.62 "Trebuchet MS", "Aptos", sans-serif;
+        -webkit-font-smoothing: antialiased;
       }
-      body::before {
-        content: "";
-        position: fixed;
-        inset: 0;
-        pointer-events: none;
-        background-image: repeating-linear-gradient(
-          0deg,
-          rgba(24,37,46,.025) 0,
-          rgba(24,37,46,.025) 1px,
-          transparent 1px,
-          transparent 30px
-        );
+
+      a, button { font: inherit; }
+      button, .bookmark { -webkit-tap-highlight-color: transparent; }
+      :focus-visible {
+        outline: 3px solid #e7a54e;
+        outline-offset: 3px;
       }
-      .page {
-        width: min(1120px, calc(100% - 36px));
-        min-height: 100vh;
-        min-height: 100dvh;
+
+      .shell {
+        width: min(1180px, calc(100% - 40px));
         margin: 0 auto;
-        padding: clamp(18px, 4vh, 42px) 0;
+      }
+
+      .site-header {
+        border-bottom: 1px solid rgba(23, 37, 33, .18);
+        background: rgba(245, 241, 232, .92);
+      }
+      .header-inner {
+        min-height: 70px;
         display: flex;
-        flex-direction: column;
-        justify-content: center;
+        align-items: center;
+        justify-content: space-between;
+        gap: 24px;
       }
-      .masthead {
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        color: var(--ink);
+        text-decoration: none;
+      }
+      .brand-mark {
+        width: 38px;
+        height: 44px;
         display: grid;
-        grid-template-columns: minmax(0, 1.2fr) minmax(310px, .8fr);
-        gap: clamp(32px, 5vw, 64px);
-        align-items: end;
-        min-height: clamp(350px, 48dvh, 430px);
-        padding: clamp(34px, 4vw, 54px);
-        color: #f7f1e6;
-        background:
-          linear-gradient(120deg, rgba(255,255,255,.025), transparent 44%),
-          #17242e;
-        border-radius: 4px 4px 34px 4px;
-        box-shadow: 0 32px 80px rgba(20,32,40,.25), 8px 8px 0 var(--green);
-        overflow: hidden;
-        position: relative;
+        place-items: center;
+        color: var(--white);
+        background: var(--green);
+        border-radius: 2px 2px 12px 2px;
+        box-shadow: 4px 4px 0 var(--paper-deep);
+        font: 700 16px/1 Georgia, serif;
+        letter-spacing: -.03em;
       }
-      .masthead::after {
-        content: "F2";
-        position: absolute;
-        top: -68px;
-        right: -10px;
-        color: rgba(255,255,255,.04);
-        font: 260px/1 "Palatino Linotype", Palatino, serif;
+      .brand-copy {
+        display: grid;
+        line-height: 1.15;
       }
-      .kicker {
-        margin: 0 0 18px;
-        color: #9fd0bc;
-        font-size: 12px;
-        font-weight: 800;
-        letter-spacing: .2em;
+      .brand-copy strong {
+        font: 700 17px/1.2 Georgia, "Times New Roman", serif;
+      }
+      .brand-copy small {
+        margin-top: 3px;
+        color: var(--muted);
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: .08em;
         text-transform: uppercase;
       }
-      h1, h2, .step-number {
-        font-family: "Palatino Linotype", Palatino, serif;
+      .header-note {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        color: var(--green-dark);
+        font-size: 13px;
+        font-weight: 800;
       }
+      .header-note::before {
+        width: 8px;
+        height: 8px;
+        content: "";
+        background: #2e866b;
+        border-radius: 50%;
+        box-shadow: 0 0 0 4px rgba(46, 134, 107, .12);
+      }
+
+      .hero {
+        display: grid;
+        grid-template-columns: minmax(0, 1.18fr) minmax(340px, .82fr);
+        gap: clamp(36px, 6vw, 78px);
+        align-items: center;
+        padding: clamp(54px, 8vw, 100px) 0 clamp(46px, 7vw, 84px);
+      }
+      .eyebrow {
+        margin: 0 0 20px;
+        color: var(--green);
+        font-size: 12px;
+        font-weight: 900;
+        letter-spacing: .18em;
+        text-transform: uppercase;
+      }
+      h1, h2, h3 { font-family: Georgia, "Times New Roman", serif; }
       h1 {
-        max-width: 650px;
+        max-width: 730px;
         margin: 0;
-        font-size: clamp(46px, 7vw, 82px);
+        font-size: clamp(48px, 7.2vw, 86px);
         font-weight: 500;
         letter-spacing: -.055em;
-        line-height: .96;
+        line-height: .98;
       }
-      .lede {
-        margin: clamp(14px, 2.5vh, 24px) 0 0;
-        color: #d5d9d4;
-        font-size: 18px;
+      .hero-copy {
+        max-width: 660px;
+        margin: 26px 0 0;
+        color: #3f514b;
+        font-size: clamp(17px, 2vw, 20px);
+        font-weight: 600;
       }
-      .install-card {
-        position: relative;
-        z-index: 1;
-        padding: 26px;
-        color: var(--ink);
-        background: var(--cream);
-        border: 1px solid #e7dcc3;
-        border-radius: 3px 16px 3px 16px;
-        transform: rotate(-.6deg);
-      }
-      .install-card h2 { margin: 0 0 7px; font-size: 26px; }
-      .install-card p { margin: 0 0 18px; color: #5b6567; font-size: 14px; }
-      .bookmark {
+      .proof-line {
         display: flex;
-        justify-content: center;
-        align-items: center;
-        min-height: 58px;
-        padding: 14px 20px;
-        color: white;
-        background: var(--green);
-        border: 1px solid #13493c;
-        border-radius: 3px;
-        box-shadow: 4px 4px 0 #13362f;
+        flex-wrap: wrap;
+        gap: 8px 18px;
+        margin: 30px 0 0;
+        padding: 0;
+        color: var(--muted);
+        list-style: none;
+        font-size: 13px;
         font-weight: 800;
+      }
+      .proof-line li::before {
+        content: "✓";
+        margin-right: 7px;
+        color: var(--green);
+      }
+
+      .install-panel {
+        position: relative;
+        padding: 30px;
+        background: var(--white);
+        border: 1px solid var(--rule);
+        border-radius: 2px 24px 2px 2px;
+        box-shadow: var(--shadow), 7px 7px 0 var(--green);
+      }
+      .install-panel::before {
+        position: absolute;
+        top: -13px;
+        left: 28px;
+        padding: 4px 9px;
+        content: "INSTALL ONCE";
+        color: var(--white);
+        background: var(--amber);
+        font-size: 10px;
+        font-weight: 900;
+        letter-spacing: .13em;
+      }
+      .install-panel h2 {
+        margin: 0;
+        font-size: 29px;
+        line-height: 1.15;
+      }
+      .install-panel > p {
+        margin: 10px 0 20px;
+        color: var(--muted);
+        font-size: 14px;
+      }
+      kbd {
+        padding: 2px 6px;
+        color: var(--ink);
+        background: var(--paper);
+        border: 1px solid var(--rule);
+        border-bottom-width: 2px;
+        border-radius: 3px;
+        font: 800 12px "Trebuchet MS", sans-serif;
+        white-space: nowrap;
+      }
+      .bookmark {
+        min-height: 58px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 14px 20px;
+        color: var(--white);
+        background: var(--green);
+        border: 1px solid var(--green-dark);
+        border-radius: 3px;
+        box-shadow: 4px 4px 0 var(--green-dark);
+        cursor: grab;
+        font-weight: 900;
         text-align: center;
         text-decoration: none;
-        cursor: grab;
         user-select: none;
+        transition: transform .16s ease, box-shadow .16s ease, background .16s ease;
       }
-      .bookmark:active { cursor: grabbing; transform: translate(2px, 2px); box-shadow: 2px 2px 0 #13362f; }
+      .bookmark:hover {
+        background: #1d6e57;
+        transform: translateY(-2px);
+        box-shadow: 4px 6px 0 var(--green-dark);
+      }
+      .bookmark:active {
+        cursor: grabbing;
+        transform: translate(2px, 2px);
+        box-shadow: 2px 2px 0 var(--green-dark);
+      }
       .copy {
         width: 100%;
-        margin-top: 12px;
-        padding: 11px;
-        color: var(--ink);
+        min-height: 44px;
+        margin-top: 14px;
+        color: var(--green-dark);
         background: transparent;
-        border: 1px solid #a99c82;
+        border: 1px solid #8c9b94;
         border-radius: 3px;
-        font: 800 13px Aptos, "Segoe UI", sans-serif;
         cursor: pointer;
+        font-size: 13px;
+        font-weight: 900;
       }
+      .copy:hover { background: var(--green-soft); }
       .hint {
-        min-height: 22px;
-        margin-top: 12px !important;
-        color: var(--green) !important;
-        font-weight: 700;
+        min-height: 24px;
+        margin: 12px 0 -4px !important;
+        color: var(--green-dark) !important;
+        font-size: 13px !important;
+        font-weight: 800 !important;
         text-align: center;
       }
+
+      .section {
+        padding: clamp(54px, 7vw, 86px) 0;
+        border-top: 1px solid var(--rule);
+      }
+      .section-heading {
+        display: grid;
+        grid-template-columns: minmax(0, .7fr) minmax(280px, .55fr);
+        gap: 32px;
+        align-items: end;
+        margin-bottom: 34px;
+      }
+      .section-heading h2 {
+        margin: 0;
+        font-size: clamp(35px, 4.2vw, 53px);
+        font-weight: 500;
+        letter-spacing: -.035em;
+        line-height: 1.05;
+      }
+      .section-heading p {
+        margin: 0 0 3px;
+        color: var(--muted);
+        font-size: 15px;
+      }
+
       .steps {
         display: grid;
         grid-template-columns: repeat(4, 1fr);
-        gap: 16px;
-        margin-top: clamp(18px, 3vh, 30px);
+        border: 1px solid var(--rule);
+        background: var(--white);
+        box-shadow: 0 14px 36px rgba(23, 37, 33, .07);
       }
       .step {
-        min-height: 145px;
-        padding: 18px 20px;
-        background: rgba(255,250,240,.72);
-        border-top: 1px solid var(--ink);
-        border-bottom: 1px solid var(--line);
+        min-height: 220px;
+        padding: 27px 24px;
+        border-right: 1px solid var(--rule);
       }
+      .step:last-child { border-right: 0; }
       .step-number {
-        display: block;
-        margin-bottom: 12px;
+        display: inline-grid;
+        width: 35px;
+        height: 35px;
+        place-items: center;
+        margin-bottom: 38px;
         color: var(--green);
-        font-size: 34px;
-        line-height: 1;
+        border: 1px solid #8aaa9c;
+        border-radius: 50%;
+        font: 700 14px Georgia, serif;
       }
-      .step strong { display: block; margin-bottom: 6px; }
-      .step p { margin: 0; color: #606a6d; font-size: 14px; }
-      .trust {
+      .step h3 {
+        margin: 0 0 8px;
+        font-size: 20px;
+        line-height: 1.2;
+      }
+      .step p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 14px;
+      }
+
+      .excel-section {
+        background:
+          linear-gradient(135deg, rgba(255,255,255,.045), transparent 46%),
+          var(--green-dark);
+        color: var(--white);
+        border-top: 0;
+      }
+      .excel-inner {
         display: grid;
-        grid-template-columns: 1fr auto;
-        gap: 30px;
+        grid-template-columns: minmax(0, .8fr) minmax(420px, 1.2fr);
+        gap: clamp(42px, 8vw, 100px);
         align-items: center;
-        margin-top: clamp(18px, 3vh, 28px);
-        padding: 15px 0;
-        border-top: 3px double var(--line);
-        border-bottom: 3px double var(--line);
       }
-      .trust strong { font-family: "Palatino Linotype", Palatino, serif; font-size: 23px; }
-      .trust p { margin: 4px 0 0; color: #5d6769; }
-      .badges { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 7px; }
-      .badge {
-        padding: 6px 9px;
-        color: var(--green);
-        background: rgba(255,255,255,.45);
-        border: 1px solid #9db8aa;
-        border-radius: 99px;
+      .excel-copy .eyebrow { color: #b8ddce; }
+      .excel-copy h2 {
+        margin: 0;
+        font-size: clamp(36px, 4.8vw, 58px);
+        font-weight: 500;
+        letter-spacing: -.04em;
+        line-height: 1.03;
+      }
+      .excel-copy > p {
+        margin: 20px 0 0;
+        color: #d7e4df;
+        font-size: 16px;
+      }
+      .availability {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 24px;
+        padding: 7px 10px;
+        color: #ffe1b0;
+        border: 1px solid rgba(255, 225, 176, .42);
+        border-radius: 2px;
         font-size: 11px;
-        font-weight: 800;
-        letter-spacing: .04em;
+        font-weight: 900;
+        letter-spacing: .1em;
         text-transform: uppercase;
       }
-      @media (max-width: 850px) {
-        .page { justify-content: flex-start; }
-        .masthead { grid-template-columns: 1fr; gap: 32px; padding: 38px; }
+      .workflow-sheet {
+        padding: 9px;
+        color: var(--ink);
+        background: #d5c8af;
+        border-radius: 2px;
+        box-shadow: 16px 18px 0 rgba(0, 0, 0, .17);
+        transform: rotate(.35deg);
+      }
+      .sheet-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 10px 13px;
+        color: var(--green-dark);
+        background: #f2ecdf;
+        border-bottom: 1px solid var(--rule);
+        font-size: 12px;
+        font-weight: 900;
+      }
+      .sheet-bar span:last-child {
+        color: var(--muted);
+        font-size: 10px;
+        letter-spacing: .08em;
+        text-transform: uppercase;
+      }
+      .sheet-grid {
+        display: grid;
+        grid-template-columns: 1.15fr 1fr 1.15fr;
+        background: var(--white);
+      }
+      .sheet-cell {
+        min-height: 70px;
+        padding: 13px;
+        border-right: 1px solid #d7cdbb;
+        border-bottom: 1px solid #d7cdbb;
+      }
+      .sheet-cell:nth-child(3n) { border-right: 0; }
+        .sheet-cell:nth-last-child(-n + 3) { border-bottom: 0; }
+      .sheet-cell small {
+        display: block;
+        margin-bottom: 8px;
+        color: #68766f;
+        font-size: 9px;
+        font-weight: 900;
+        letter-spacing: .09em;
+        text-transform: uppercase;
+      }
+      .sheet-cell strong { font-size: 13px; }
+      .sheet-cell .select-value::after {
+        float: right;
+        content: "⌄";
+        color: var(--green);
+      }
+      .sheet-footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 14px;
+        padding: 12px 13px;
+        background: #f2ecdf;
+      }
+      .template-button {
+        padding: 9px 12px;
+        color: #fff;
+        background: var(--green);
+        border: 1px solid #174c3f;
+        border-radius: 2px;
+        box-shadow: 3px 3px 0 #12392f;
+        cursor: pointer;
+        font-size: 11px;
+        font-weight: 900;
+        text-decoration: none;
+      }
+      .template-button:hover {
+        background: #174c3f;
+        transform: translateY(-1px);
+      }
+      .sheet-footer p {
+        margin: 0;
+        color: #65716c;
+        font-size: 10px;
+        text-align: right;
+      }
+
+      .trust-grid {
+        display: grid;
+        grid-template-columns: 1.1fr .9fr;
+        gap: clamp(38px, 8vw, 96px);
+        align-items: start;
+      }
+      .trust-grid h2 {
+        margin: 0;
+        font-size: clamp(35px, 4.3vw, 52px);
+        font-weight: 500;
+        letter-spacing: -.035em;
+        line-height: 1.08;
+      }
+      .trust-grid > div > p {
+        margin: 19px 0 0;
+        color: var(--muted);
+      }
+      .trust-list {
+        margin: 0;
+        padding: 0;
+        border-top: 1px solid var(--rule);
+        list-style: none;
+      }
+      .trust-list li {
+        display: grid;
+        grid-template-columns: 32px 1fr;
+        gap: 12px;
+        padding: 16px 0;
+        border-bottom: 1px solid var(--rule);
+        font-size: 14px;
+        font-weight: 800;
+      }
+      .trust-list span {
+        color: var(--green);
+        font: 700 16px Georgia, serif;
+      }
+
+      footer {
+        padding: 25px 0 32px;
+        color: var(--muted);
+        border-top: 1px solid var(--rule);
+        font-size: 12px;
+      }
+      .footer-inner {
+        display: flex;
+        justify-content: space-between;
+        gap: 24px;
+      }
+      footer strong { color: var(--ink); }
+
+      @media (max-width: 900px) {
+        .hero { grid-template-columns: 1fr; }
+        .install-panel { max-width: 620px; }
         .steps { grid-template-columns: 1fr 1fr; }
-        .install-card { transform: none; }
+        .step:nth-child(2) { border-right: 0; }
+        .step:nth-child(-n + 2) { border-bottom: 1px solid var(--rule); }
+        .excel-inner { grid-template-columns: 1fr; }
+        .workflow-sheet { max-width: 690px; transform: none; }
       }
-      @media (max-width: 540px) {
-        .page { width: min(100% - 20px, 1120px); padding-top: 10px; }
-        .masthead { padding: 28px 22px; border-radius: 3px 3px 20px 3px; }
-        h1 { font-size: 47px; }
+
+      @media (max-width: 620px) {
+        .shell { width: min(100% - 24px, 1180px); }
+        .header-inner { min-height: 62px; }
+        .brand-copy small, .header-note { display: none; }
+        .hero { padding-top: 44px; }
+        h1 { font-size: clamp(44px, 14vw, 62px); }
+        .install-panel { padding: 25px 20px; }
+        .section-heading, .trust-grid { grid-template-columns: 1fr; gap: 15px; }
         .steps { grid-template-columns: 1fr; }
-        .trust { grid-template-columns: 1fr; }
-        .badges { justify-content: flex-start; }
+        .step {
+          min-height: auto;
+          border-right: 0;
+          border-bottom: 1px solid var(--rule);
+        }
+        .step:last-child { border-bottom: 0; }
+        .step-number { margin-bottom: 24px; }
+        .sheet-footer { align-items: flex-start; flex-direction: column; }
+        .sheet-footer p { text-align: left; }
+        .footer-inner { flex-direction: column; gap: 6px; }
       }
-      @media (min-width: 851px) and (max-height: 760px) {
-        .page { padding: 14px 0; }
-        .masthead { min-height: 330px; padding: 30px 36px; }
-        h1 { font-size: clamp(44px, 6vw, 68px); }
-        .lede { margin-top: 12px; font-size: 16px; }
-        .install-card { padding: 20px; }
-        .install-card p { margin-bottom: 12px; }
-        .bookmark { min-height: 50px; }
-        .steps { margin-top: 18px; }
-        .step { min-height: 120px; padding: 14px 17px; }
-        .step-number { margin-bottom: 8px; font-size: 28px; }
-        .trust { margin-top: 16px; padding: 10px 0; }
-        .trust strong { font-size: 20px; }
-        .trust p { font-size: 13px; }
-      }
+
       @media (prefers-reduced-motion: reduce) {
-        * { scroll-behavior: auto !important; }
+        html { scroll-behavior: auto; }
+        *, *::before, *::after { transition: none !important; }
       }
     </style>
   </head>
   <body>
-    <main class="page">
-      <section class="masthead">
+    <header class="site-header">
+      <div class="shell header-inner">
+        <a class="brand" href="#" aria-label="ICAI E-Diary Assistant home">
+          <span class="brand-mark" aria-hidden="true">ED</span>
+          <span class="brand-copy">
+            <strong>E-Diary Assistant</strong>
+            <small>For ICAI articles</small>
+          </span>
+        </a>
+        <span class="header-note">Runs privately in your browser</span>
+      </div>
+    </header>
+
+    <main>
+      <section class="shell hero">
         <div>
-          <p class="kicker">One bookmark · zero installation</p>
-          <h1>Your fortnight, handled.</h1>
-          <p class="lede">A private helper that appears inside ICAI, previews every diary row, and saves only after you confirm.</p>
+          <p class="eyebrow">Fortnightly diary, without the repetition</p>
+          <h1>Finish your diary with care, not clicks.</h1>
+          <p class="hero-copy">Preview every row, protect existing entries, and save a full fortnight from the ICAI page you already use.</p>
+          <ul class="proof-line" aria-label="Key benefits">
+            <li>No software installation</li>
+            <li>No password storage</li>
+            <li>Final submission stays manual</li>
+          </ul>
         </div>
-        <div class="install-card">
-          <h2>Install once</h2>
-          <p>Show your bookmarks bar with <strong>Ctrl + Shift + B</strong>, then drag the green button onto it.</p>
+
+        <aside class="install-panel" aria-labelledby="install-title">
+          <h2 id="install-title">Add it to your browser</h2>
+          <p>Show your bookmarks bar with <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>B</kbd>, then drag the button below onto the bar.</p>
           <a class="bookmark" id="install-link" data-testid="install-link" href="#">Fill ICAI Diary</a>
           <button class="copy" id="copy-button" type="button">Copy bookmark code instead</button>
           <p class="hint" id="status" aria-live="polite"></p>
+        </aside>
+      </section>
+
+      <section class="section">
+        <div class="shell">
+          <div class="section-heading">
+            <h2>Four steps. You stay in control.</h2>
+            <p>The assistant prepares entries inside ICAI, shows exactly what will change, and waits for your approval.</p>
+          </div>
+
+          <div class="steps" aria-label="How to use">
+            <article class="step">
+              <span class="step-number">01</span>
+              <h3>Drag the button</h3>
+              <p>Place “Fill ICAI Diary” on the Chrome or Edge bookmarks bar. Do this once.</p>
+            </article>
+            <article class="step">
+              <span class="step-number">02</span>
+              <h3>Sign in normally</h3>
+              <p>Open ICAI E-Diary and log in yourself. The assistant never sees or stores your password.</p>
+            </article>
+            <article class="step">
+              <span class="step-number">03</span>
+              <h3>Open the assistant</h3>
+              <p>Click the bookmark on the normal diary page or on a rejected diary correction page.</p>
+            </article>
+            <article class="step">
+              <span class="step-number">04</span>
+              <h3>Preview and save</h3>
+              <p>Review every date first. Conflicts remain untouched and final submission is always left to you.</p>
+            </article>
+          </div>
         </div>
       </section>
 
-      <section class="steps" aria-label="How to use">
-        <article class="step">
-          <span class="step-number">01</span>
-          <strong>Drag the button</strong>
-          <p>Place “Fill ICAI Diary” on the Chrome or Edge bookmarks bar.</p>
-        </article>
-        <article class="step">
-          <span class="step-number">02</span>
-          <strong>Sign in normally</strong>
-          <p>Open ICAI E-Diary and complete login yourself. No password is stored.</p>
-        </article>
-        <article class="step">
-          <span class="step-number">03</span>
-          <strong>Click the bookmark</strong>
-          <p>The diary panel appears over the ICAI Home page with your saved preferences.</p>
-        </article>
-        <article class="step">
-          <span class="step-number">04</span>
-          <strong>Preview, then save</strong>
-          <p>Conflicts stay untouched. Future dates and fortnight submission are excluded.</p>
-        </article>
+      <section class="section excel-section" aria-labelledby="excel-title">
+        <div class="shell excel-inner">
+          <div class="excel-copy">
+            <p class="eyebrow">Available now: day-by-day Excel workflow</p>
+            <h2 id="excel-title">Different work each day? Prepare it in one sheet.</h2>
+            <p>The template creates dates from your month, year, and fortnight. Choose tasks, subtasks, and full- or half-day durations from dropdowns, then select the completed file inside the diary assistant.</p>
+            <span class="availability">Excel import ready</span>
+          </div>
+
+          <div class="workflow-sheet" aria-label="Preview of the upcoming diary template">
+            <div class="sheet-bar">
+              <span>ICAI Diary Template.xlsx</span>
+              <span>Preview</span>
+            </div>
+            <div class="sheet-grid">
+              <div class="sheet-cell"><small>Month</small><strong class="select-value">July</strong></div>
+              <div class="sheet-cell"><small>Year</small><strong class="select-value">2026</strong></div>
+              <div class="sheet-cell"><small>Fortnight</small><strong class="select-value">F2</strong></div>
+              <div class="sheet-cell"><small>Date</small><strong>16 Jul · Thu</strong></div>
+              <div class="sheet-cell"><small>Task</small><strong class="select-value">Assurance services</strong></div>
+              <div class="sheet-cell"><small>Subtask</small><strong class="select-value">Business consulting</strong></div>
+              <div class="sheet-cell"><small>Date</small><strong>17 Jul · Fri</strong></div>
+              <div class="sheet-cell"><small>Task</small><strong class="select-value">Assurance services</strong></div>
+              <div class="sheet-cell"><small>Duration</small><strong class="select-value">Full day</strong></div>
+            </div>
+            <div class="sheet-footer">
+              <a class="template-button" id="template-download" href="./ICAI-Diary-Template.xlsx" download>Download Excel template</a>
+              <p>Select it inside the ICAI diary panel.<br>The spreadsheet never leaves your browser.</p>
+            </div>
+          </div>
+        </div>
       </section>
 
-      <section class="trust">
-        <div>
-          <strong>Nothing leaves the browser.</strong>
-          <p>The bookmark contains the whole assistant. It uses ICAI’s visible form and stores only task preferences locally.</p>
-        </div>
-        <div class="badges" aria-label="Technical requirements">
-          <span class="badge">No npm</span>
-          <span class="badge">No executable</span>
-          <span class="badge">No server</span>
-          <span class="badge">No password storage</span>
+      <section class="section">
+        <div class="shell trust-grid">
+          <div>
+            <p class="eyebrow">Designed around safe review</p>
+            <h2>The assistant helps with entry. It does not take over approval.</h2>
+            <p>Everything runs in the active ICAI tab. Existing rows are checked before saving, and your fortnight is never finally submitted on your behalf.</p>
+          </div>
+          <ol class="trust-list">
+            <li><span>01</span>Nothing is installed on the computer.</li>
+            <li><span>02</span>Your ICAI credentials are never requested.</li>
+            <li><span>03</span>Existing and conflicting rows stay protected.</li>
+            <li><span>04</span>You review and submit the fortnight yourself.</li>
+          </ol>
         </div>
       </section>
     </main>
+
+    <footer>
+      <div class="shell footer-inner">
+        <span><strong>ICAI E-Diary Assistant</strong> · Independent browser helper</span>
+        <span>No npm · No executable · No server</span>
+      </div>
+    </footer>
 
     <script src="./bookmarklet.js"></script>
     <script>
