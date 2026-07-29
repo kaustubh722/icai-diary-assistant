@@ -1,0 +1,1067 @@
+(function exposeIcaiDiaryBookmarklet(global) {
+  "use strict";
+
+  global.icaiDiaryBookmarklet = function icaiDiaryBookmarklet() {
+    "use strict";
+
+    const HOST_ID = "icai-diary-assistant";
+    const STORAGE_KEY = "icai-diary-assistant-settings-v1";
+    const MONTHS = [
+      "JANUARY",
+      "FEBRUARY",
+      "MARCH",
+      "APRIL",
+      "MAY",
+      "JUNE",
+      "JULY",
+      "AUGUST",
+      "SEPTEMBER",
+      "OCTOBER",
+      "NOVEMBER",
+      "DECEMBER",
+    ];
+    const DEFAULTS = {
+      weekdayTask: "Assurance Services",
+      weekdaySubtask: "Business Consulting",
+      weekendTask: "Weekoff",
+      weekendSubtask: "Week Off",
+      exceptions: [],
+    };
+
+    function findDiaryWindow(candidate, visited) {
+      if (!candidate || visited.has(candidate)) return null;
+      visited.add(candidate);
+      try {
+        if (candidate.document.querySelector("#taskDate")) return candidate;
+        for (let index = 0; index < candidate.frames.length; index += 1) {
+          const found = findDiaryWindow(candidate.frames[index], visited);
+          if (found) return found;
+        }
+      } catch {
+        return null;
+      }
+      return null;
+    }
+
+    const diaryWindow = findDiaryWindow(window, new Set());
+    if (!diaryWindow) {
+      window.alert(
+        "Open the ICAI E-Diary Home page after signing in, then click the bookmark again.",
+      );
+      return;
+    }
+
+    const document = diaryWindow.document;
+    const previous = document.getElementById(HOST_ID);
+    if (previous) {
+      previous.shadowRoot
+        ?.querySelector('[data-action="close"]')
+        ?.focus();
+      return;
+    }
+
+    const normalize = (value) =>
+      String(value ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+    const escapeHtml = (value) =>
+      String(value ?? "")
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;");
+    const delay = (milliseconds) =>
+      new Promise((resolve) => diaryWindow.setTimeout(resolve, milliseconds));
+    const isVisible = (element) =>
+      Boolean(element && element.getClientRects().length);
+    const formatDate = (date) =>
+      [
+        String(date.getDate()).padStart(2, "0"),
+        String(date.getMonth() + 1).padStart(2, "0"),
+        date.getFullYear(),
+      ].join("/");
+    const toIsoDate = (displayDate) => {
+      const [day, month, year] = displayDate.split("/");
+      return `${year}-${month}-${day}`;
+    };
+    const fromIsoDate = (isoDate) => {
+      const [year, month, day] = isoDate.split("-");
+      return `${day}/${month}/${year}`;
+    };
+
+    function readSettings() {
+      try {
+        const saved = JSON.parse(
+          diaryWindow.localStorage.getItem(STORAGE_KEY) || "null",
+        );
+        return {
+          ...DEFAULTS,
+          ...(saved && typeof saved === "object" ? saved : {}),
+          exceptions: Array.isArray(saved?.exceptions)
+            ? saved.exceptions
+            : [],
+        };
+      } catch {
+        return { ...DEFAULTS, exceptions: [] };
+      }
+    }
+
+    function writeSettings(settings) {
+      try {
+        diaryWindow.localStorage.setItem(
+          STORAGE_KEY,
+          JSON.stringify(settings),
+        );
+      } catch {
+        throw new Error(
+          "This browser blocked local settings. Diary entries were not changed.",
+        );
+      }
+    }
+
+    function taskOptions() {
+      const select = document.querySelector("#taskName");
+      return Array.from(select?.options ?? [])
+        .map((option) => ({
+          label: option.textContent.replace(/\s+/g, " ").trim(),
+          value: option.value,
+        }))
+        .filter((option) => option.value && option.label);
+    }
+
+    function readPeriod() {
+      const fortnightText =
+        document.querySelector("#taskFortnight")?.value?.trim() ?? "";
+      const monthName =
+        document.querySelector("#taskMonth")?.value?.trim().toUpperCase() ?? "";
+      const year = Number(document.querySelector("#taskYear")?.value);
+      const month = MONTHS.indexOf(monthName) + 1;
+      const fortnight = Number((fortnightText.match(/[12]/) ?? [])[0]);
+      if (!month || !year || !fortnight) {
+        throw new Error("Could not read the current ICAI fortnight.");
+      }
+      return { fortnight, month, monthName, year };
+    }
+
+    function periodBounds(period) {
+      const startDay = period.fortnight === 1 ? 1 : 16;
+      const monthEnd = new Date(period.year, period.month, 0).getDate();
+      const endDay = period.fortnight === 1 ? 15 : monthEnd;
+      return {
+        start: new Date(period.year, period.month - 1, startDay),
+        end: new Date(period.year, period.month - 1, endDay),
+      };
+    }
+
+    function readRows() {
+      const tables = Array.from(document.querySelectorAll("table")).filter(
+        isVisible,
+      );
+      const table = tables.find((candidate) => {
+        const headings = Array.from(candidate.querySelectorAll("th")).map(
+          (cell) => cell.textContent.replace(/\s+/g, " ").trim(),
+        );
+        return ["Date", "Duration", "Task", "SubTask"].every((heading) =>
+          headings.includes(heading),
+        );
+      });
+      if (!table) return [];
+      return Array.from(table.querySelectorAll("tbody tr"))
+        .filter(isVisible)
+        .map((row) => {
+          const cells = Array.from(row.querySelectorAll("td")).map((cell) =>
+            cell.textContent.replace(/\s+/g, " ").trim(),
+          );
+          return {
+            date: cells[0] ?? "",
+            duration: Number(cells[1]),
+            task: cells[2] ?? "",
+            subtask: cells[3] ?? "",
+          };
+        })
+        .filter((row) => /^\d{2}\/\d{2}\/\d{4}$/.test(row.date));
+    }
+
+    function entryKey(entry) {
+      return [
+        Number(entry.duration),
+        normalize(entry.task),
+        normalize(entry.subtask),
+      ].join("|");
+    }
+
+    function buildPlan(settings, period, existingRows) {
+      const bounds = periodBounds(period);
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const fillEnd = bounds.end < today ? bounds.end : today;
+      const existingByDate = new Map();
+      const exceptionsByDate = new Map();
+
+      for (const row of existingRows) {
+        const rows = existingByDate.get(row.date) ?? [];
+        rows.push(row);
+        existingByDate.set(row.date, rows);
+      }
+      for (const exception of settings.exceptions) {
+        const date = fromIsoDate(exception.date);
+        const entries = exceptionsByDate.get(date) ?? [];
+        entries.push({
+          duration: Number(exception.duration),
+          task: exception.task,
+          subtask: exception.subtask,
+          otherTask: exception.otherTask ?? "",
+        });
+        exceptionsByDate.set(date, entries);
+      }
+      for (const [date, entries] of exceptionsByDate) {
+        const total = entries.reduce(
+          (sum, entry) => sum + Number(entry.duration),
+          0,
+        );
+        if (total !== 1) {
+          throw new Error(
+            `Exceptions for ${date} total ${total} day. They must total exactly 1.`,
+          );
+        }
+      }
+
+      const add = [];
+      const already = [];
+      const conflicts = [];
+      const ignoredExceptions = [];
+      for (const date of exceptionsByDate.keys()) {
+        const parsed = new Date(
+          Number(date.slice(6)),
+          Number(date.slice(3, 5)) - 1,
+          Number(date.slice(0, 2)),
+        );
+        if (parsed < bounds.start || parsed > bounds.end) {
+          ignoredExceptions.push(date);
+        }
+      }
+
+      for (
+        let cursor = new Date(bounds.start);
+        cursor <= fillEnd;
+        cursor.setDate(cursor.getDate() + 1)
+      ) {
+        const date = formatDate(cursor);
+        const desired =
+          exceptionsByDate.get(date) ??
+          [
+            cursor.getDay() === 0 || cursor.getDay() === 6
+              ? {
+                  duration: 1,
+                  task: settings.weekendTask,
+                  subtask: settings.weekendSubtask,
+                  otherTask: "",
+                }
+              : {
+                  duration: 1,
+                  task: settings.weekdayTask,
+                  subtask: settings.weekdaySubtask,
+                  otherTask: "",
+                },
+          ];
+        const current = existingByDate.get(date) ?? [];
+        const remaining = [...current];
+        const missing = [];
+
+        for (const entry of desired) {
+          const matchingIndex = remaining.findIndex(
+            (candidate) => entryKey(candidate) === entryKey(entry),
+          );
+          if (matchingIndex >= 0) remaining.splice(matchingIndex, 1);
+          else missing.push({ date, ...entry });
+        }
+
+        if (!missing.length && !remaining.length) {
+          already.push(date);
+        } else if (!current.length) {
+          add.push(...missing);
+        } else if (
+          !remaining.length &&
+          current.reduce(
+            (sum, entry) => sum + Number(entry.duration),
+            0,
+          ) +
+            missing.reduce(
+              (sum, entry) => sum + Number(entry.duration),
+              0,
+            ) <=
+            1
+        ) {
+          add.push(...missing);
+        } else {
+          conflicts.push({ date, current, desired });
+        }
+      }
+
+      const futureDates = Math.max(
+        0,
+        Math.round((bounds.end - fillEnd) / 86400000),
+      );
+      return { add, already, conflicts, ignoredExceptions, futureDates };
+    }
+
+    function trigger(element, eventName) {
+      element.dispatchEvent(
+        new diaryWindow.Event(eventName, {
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    }
+
+    function setValue(element, value) {
+      element.focus();
+      element.value = value;
+      trigger(element, "input");
+      trigger(element, "change");
+      element.blur();
+    }
+
+    async function waitFor(check, timeout, failureMessage) {
+      const deadline = Date.now() + timeout;
+      while (Date.now() < deadline) {
+        const result = check();
+        if (result) return result;
+        await delay(150);
+      }
+      throw new Error(failureMessage);
+    }
+
+    function closeResponseModal() {
+      const modal = document.querySelector("#showResponseModal");
+      if (!isVisible(modal)) return "";
+      const message = modal.textContent.replace(/\s+/g, " ").trim();
+      const close = Array.from(modal.querySelectorAll("button")).find(
+        (button) =>
+          isVisible(button) && normalize(button.textContent) === "close",
+      );
+      close?.click();
+      return message;
+    }
+
+    function chooseSelectLabel(select, label, fieldName) {
+      const option = Array.from(select.options).find(
+        (candidate) => normalize(candidate.textContent) === normalize(label),
+      );
+      if (!option) {
+        throw new Error(`${fieldName} "${label}" is not available in ICAI.`);
+      }
+      select.value = option.value;
+      trigger(select, "input");
+      trigger(select, "change");
+    }
+
+    function chooseSelectValue(select, value, fieldName) {
+      const option = Array.from(select.options).find(
+        (candidate) => candidate.value === value,
+      );
+      if (!option) {
+        throw new Error(`${fieldName} "${value}" is not available in ICAI.`);
+      }
+      select.value = option.value;
+      trigger(select, "input");
+      trigger(select, "change");
+    }
+
+    async function chooseSubtask(entry) {
+      const picker = document.querySelector("#openSubTasks");
+      const list = document.querySelector("#subTaskList");
+      if (!picker || !list) {
+        throw new Error("ICAI's subtask control could not be found.");
+      }
+
+      await waitFor(
+        () =>
+          picker.disabled ||
+          Array.from(list.querySelectorAll("li")).some(
+            (item) => normalize(item.textContent) === normalize(entry.subtask),
+          ),
+        5000,
+        `Subtask "${entry.subtask}" did not load.`,
+      );
+
+      if (picker.disabled) {
+        const automatic = normalize(picker.textContent);
+        if (
+          ![normalize(entry.task), normalize(entry.subtask)].includes(
+            automatic,
+          )
+        ) {
+          throw new Error(
+            `ICAI selected unexpected subtask "${picker.textContent.trim()}".`,
+          );
+        }
+        return;
+      }
+
+      if (!isVisible(list)) picker.click();
+      for (const checked of list.querySelectorAll(
+        'input[type="checkbox"]:checked',
+      )) {
+        checked.click();
+      }
+      const matches = Array.from(list.querySelectorAll("li")).filter(
+        (item) => normalize(item.textContent) === normalize(entry.subtask),
+      );
+      if (matches.length !== 1) {
+        throw new Error(
+          `Subtask "${entry.subtask}" matched ${matches.length} ICAI choices.`,
+        );
+      }
+      const checkbox = matches[0].querySelector('input[type="checkbox"]');
+      if (!checkbox) throw new Error(`Subtask "${entry.subtask}" has no checkbox.`);
+      if (!checkbox.checked) checkbox.click();
+      if (isVisible(list)) picker.click();
+    }
+
+    async function saveEntry(entry) {
+      closeResponseModal();
+      const before = readRows().length;
+      const date = document.querySelector("#taskDate");
+      const duration = document.querySelector("#taskDuration");
+      const task = document.querySelector("#taskName");
+      const otherTask = document.querySelector("#other_task");
+      if (!date || !duration || !task || !otherTask) {
+        throw new Error("ICAI's diary form has changed. No entry was saved.");
+      }
+
+      setValue(date, entry.date);
+      chooseSelectValue(duration, String(entry.duration), "Duration");
+      chooseSelectLabel(task, entry.task, "Task");
+      await chooseSubtask(entry);
+      setValue(otherTask, entry.otherTask ?? "");
+
+      const saveButtons = Array.from(document.querySelectorAll("button")).filter(
+        (button) =>
+          isVisible(button) && normalize(button.textContent) === "save",
+      );
+      if (saveButtons.length !== 1) {
+        throw new Error(
+          `Expected one visible ICAI Save button; found ${saveButtons.length}.`,
+        );
+      }
+      saveButtons[0].click();
+
+      await waitFor(
+        () => isVisible(document.querySelector("#showResponseModal")) ||
+          readRows().length > before,
+        15000,
+        `ICAI did not respond while saving ${entry.date}.`,
+      );
+      const message = closeResponseModal();
+      if (/error|failed|invalid|maximum|future|not allowed/i.test(message)) {
+        throw new Error(`ICAI rejected ${entry.date}: ${message}`);
+      }
+      await waitFor(
+        () => readRows().length > before,
+        10000,
+        `The saved row for ${entry.date} could not be verified.`,
+      );
+    }
+
+    const host = document.createElement("div");
+    host.id = HOST_ID;
+    host.style.cssText =
+      "all:initial;position:fixed;z-index:2147483647;inset:0;pointer-events:none";
+    document.documentElement.append(host);
+    const root = host.attachShadow({ mode: "open" });
+    const options = taskOptions();
+    const settings = readSettings();
+    const period = readPeriod();
+    const bounds = periodBounds(period);
+    const optionHtml = options
+      .map(
+        (option) =>
+          `<option value="${escapeHtml(option.label)}">${escapeHtml(option.label)}</option>`,
+      )
+      .join("");
+
+    root.innerHTML = `
+      <style>
+        :host { color-scheme: light; }
+        * { box-sizing: border-box; }
+        .shell {
+          --ink: #17242e;
+          --paper: #f7f2e7;
+          --line: #d5c8af;
+          --green: #1f6a56;
+          --red: #a44838;
+          pointer-events: auto;
+          position: fixed;
+          top: max(12px, env(safe-area-inset-top));
+          right: max(12px, env(safe-area-inset-right));
+          width: min(470px, calc(100vw - 24px));
+          max-height: calc(100vh - 24px);
+          max-height: calc(100dvh - 24px);
+          overflow: hidden;
+          color: var(--ink);
+          background:
+            linear-gradient(rgba(31, 106, 86, .035) 1px, transparent 1px),
+            var(--paper);
+          background-size: 100% 28px;
+          border: 1px solid #b9aa8d;
+          border-radius: 3px 3px 16px 3px;
+          box-shadow: 0 30px 70px rgba(16, 27, 34, .28), 0 3px 0 #1f6a56;
+          font: 14px/1.45 Aptos, "Segoe UI", sans-serif;
+          animation: arrive .28s ease-out both;
+        }
+        @keyframes arrive {
+          from { opacity: 0; transform: translateY(-8px) rotate(.25deg); }
+        }
+        .scroll {
+          max-height: calc(100vh - 24px);
+          max-height: calc(100dvh - 24px);
+          overflow: auto;
+          overscroll-behavior: contain;
+          scrollbar-gutter: stable;
+        }
+        header {
+          position: sticky;
+          top: 0;
+          z-index: 3;
+          display: grid;
+          grid-template-columns: 1fr auto;
+          gap: 12px;
+          padding: 20px 22px 17px;
+          color: #f9f3e7;
+          background: #17242e;
+          border-bottom: 3px double #af9b73;
+        }
+        .eyebrow {
+          margin: 0 0 3px;
+          color: #c7d9cf;
+          font-size: 10px;
+          font-weight: 800;
+          letter-spacing: .16em;
+          text-transform: uppercase;
+        }
+        h1, h2 { font-family: "Palatino Linotype", Palatino, serif; }
+        h1 { margin: 0; font-size: 25px; font-weight: 600; letter-spacing: -.02em; }
+        h2 { margin: 0 0 5px; font-size: 18px; }
+        .period { margin-top: 7px; color: #e2d8c6; font-size: 12px; }
+        .icon-button {
+          width: 34px;
+          height: 34px;
+          padding: 0;
+          color: inherit;
+          background: transparent;
+          border: 1px solid rgba(255,255,255,.25);
+          border-radius: 50%;
+          font-size: 20px;
+          cursor: pointer;
+        }
+        main { padding: 20px 22px 22px; }
+        .intro {
+          margin: 0 0 18px;
+          color: #59636a;
+          font-size: 13px;
+        }
+        .rules { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+        .rule {
+          padding: 14px;
+          background: rgba(255,255,255,.56);
+          border: 1px solid var(--line);
+          border-radius: 10px 3px 10px 3px;
+        }
+        .rule-tag {
+          display: inline-block;
+          margin-bottom: 11px;
+          padding: 3px 7px;
+          color: white;
+          background: var(--green);
+          border-radius: 2px;
+          font-size: 10px;
+          font-weight: 800;
+          letter-spacing: .12em;
+          text-transform: uppercase;
+        }
+        label {
+          display: block;
+          margin: 0 0 10px;
+          color: #5b625f;
+          font-size: 11px;
+          font-weight: 800;
+          letter-spacing: .04em;
+          text-transform: uppercase;
+        }
+        input, select {
+          width: 100%;
+          margin-top: 4px;
+          padding: 9px 10px;
+          color: var(--ink);
+          background: #fffdf8;
+          border: 1px solid #cbbda3;
+          border-radius: 3px;
+          font: 13px/1.25 Aptos, "Segoe UI", sans-serif;
+          text-transform: none;
+          letter-spacing: normal;
+          outline: none;
+        }
+        input:focus, select:focus {
+          border-color: var(--green);
+          box-shadow: 0 0 0 3px rgba(31,106,86,.12);
+        }
+        details {
+          margin-top: 15px;
+          background: rgba(255,255,255,.42);
+          border: 1px solid var(--line);
+          border-radius: 3px 10px 3px 10px;
+        }
+        summary {
+          padding: 12px 14px;
+          font-weight: 800;
+          cursor: pointer;
+        }
+        .exception-form { padding: 2px 14px 14px; }
+        .exception-grid {
+          display: grid;
+          grid-template-columns: 1fr 105px;
+          gap: 8px;
+        }
+        .exception-list { display: grid; gap: 7px; margin-top: 10px; }
+        .exception-item {
+          display: grid;
+          grid-template-columns: 1fr auto;
+          gap: 10px;
+          align-items: center;
+          padding: 9px 10px;
+          background: #fffdf8;
+          border-left: 3px solid #af9b73;
+          font-size: 12px;
+        }
+        .exception-item button {
+          color: var(--red);
+          background: transparent;
+          border: 0;
+          font-weight: 800;
+          cursor: pointer;
+        }
+        button.primary, button.secondary {
+          min-height: 43px;
+          padding: 10px 14px;
+          border-radius: 3px;
+          font: 800 13px/1 Aptos, "Segoe UI", sans-serif;
+          cursor: pointer;
+        }
+        button.primary {
+          color: white;
+          background: var(--green);
+          border: 1px solid var(--green);
+          box-shadow: 3px 3px 0 #143d34;
+        }
+        button.secondary {
+          color: var(--ink);
+          background: transparent;
+          border: 1px solid #aa9d85;
+        }
+        button:disabled { cursor: wait; opacity: .55; }
+        .wide { width: 100%; margin-top: 16px; }
+        .section { display: none; }
+        .section.active { display: block; }
+        .metrics {
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          gap: 7px;
+          margin: 14px 0;
+        }
+        .metric {
+          padding: 10px 8px;
+          text-align: center;
+          background: rgba(255,255,255,.62);
+          border: 1px solid var(--line);
+        }
+        .metric strong {
+          display: block;
+          font: 600 22px/1 "Palatino Linotype", Palatino, serif;
+        }
+        .metric span { color: #68716f; font-size: 10px; text-transform: uppercase; }
+        .preview-list {
+          display: grid;
+          gap: 6px;
+          max-height: 230px;
+          overflow: auto;
+          padding-right: 3px;
+        }
+        .preview-row {
+          display: grid;
+          grid-template-columns: 88px 1fr;
+          gap: 8px;
+          padding: 9px 10px;
+          background: #fffdf8;
+          border: 1px solid #dfd4bf;
+          font-size: 12px;
+        }
+        .preview-row time { color: var(--green); font-weight: 800; }
+        .notice {
+          margin-top: 10px;
+          padding: 10px 11px;
+          background: #fff8df;
+          border-left: 3px solid #c38b2d;
+          font-size: 12px;
+        }
+        .notice.error { background: #fff0eb; border-color: var(--red); }
+        .actions { display: grid; grid-template-columns: 1fr 1.5fr; gap: 9px; margin-top: 16px; }
+        .progress-track {
+          height: 8px;
+          overflow: hidden;
+          margin: 18px 0 10px;
+          background: #ded5c4;
+          border-radius: 8px;
+        }
+        .progress-bar {
+          width: 0;
+          height: 100%;
+          background: var(--green);
+          transition: width .25s ease;
+        }
+        .log {
+          min-height: 80px;
+          padding: 12px;
+          background: #17242e;
+          color: #e9e0d0;
+          border-radius: 3px;
+          font: 12px/1.55 Consolas, monospace;
+          white-space: pre-wrap;
+        }
+        .status {
+          margin-top: 10px;
+          padding: 10px;
+          text-align: center;
+          font-weight: 800;
+        }
+        .status.success { color: var(--green); }
+        .status.error { color: var(--red); }
+        @media (max-width: 560px) {
+          .shell {
+            top: max(6px, env(safe-area-inset-top));
+            right: max(6px, env(safe-area-inset-right));
+            left: max(6px, env(safe-area-inset-left));
+            width: auto;
+            max-height: calc(100vh - 12px);
+            max-height: calc(100dvh - 12px);
+          }
+          .scroll {
+            max-height: calc(100vh - 12px);
+            max-height: calc(100dvh - 12px);
+          }
+          .rules { grid-template-columns: 1fr; }
+        }
+        @media (max-height: 700px) {
+          .shell {
+            top: 6px;
+            right: 6px;
+            max-height: calc(100vh - 12px);
+            max-height: calc(100dvh - 12px);
+          }
+          .scroll {
+            max-height: calc(100vh - 12px);
+            max-height: calc(100dvh - 12px);
+          }
+          header { padding: 13px 16px 11px; }
+          h1 { font-size: 21px; }
+          .period { margin-top: 3px; }
+          main { padding: 13px 16px 16px; }
+          .intro { margin-bottom: 10px; }
+          .rule { padding: 10px; }
+          .rule-tag { margin-bottom: 7px; }
+          label { margin-bottom: 7px; }
+          input, select { padding: 7px 8px; }
+          details { margin-top: 10px; }
+          summary { padding: 9px 11px; }
+          .wide, .actions { margin-top: 11px; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .shell { animation: none; }
+        }
+      </style>
+      <aside class="shell" role="dialog" aria-modal="true" aria-labelledby="diary-title">
+        <div class="scroll">
+          <header>
+            <div>
+              <p class="eyebrow">ICAI · private browser helper</p>
+              <h1 id="diary-title">Diary desk</h1>
+              <div class="period">${escapeHtml(period.monthName)} · Fortnight ${period.fortnight} · ${period.year}</div>
+            </div>
+            <button class="icon-button" type="button" data-action="close" aria-label="Close diary assistant">×</button>
+          </header>
+          <main>
+            <section class="section active" data-section="settings">
+              <p class="intro">Set the usual full-day work once. Nothing is saved to ICAI until you review the exact dates.</p>
+              <div class="rules">
+                <div class="rule">
+                  <span class="rule-tag">Mon–Fri</span>
+                  <label>Task
+                    <select data-field="weekdayTask">${optionHtml}</select>
+                  </label>
+                  <label>Subtask
+                    <input data-field="weekdaySubtask" value="${escapeHtml(settings.weekdaySubtask)}">
+                  </label>
+                </div>
+                <div class="rule">
+                  <span class="rule-tag">Sat–Sun</span>
+                  <label>Task
+                    <select data-field="weekendTask">${optionHtml}</select>
+                  </label>
+                  <label>Subtask
+                    <input data-field="weekendSubtask" value="${escapeHtml(settings.weekendSubtask)}">
+                  </label>
+                </div>
+              </div>
+              <details>
+                <summary>Exceptions · leave or half-days</summary>
+                <div class="exception-form">
+                  <div class="exception-grid">
+                    <label>Date
+                      <input type="date" data-field="exceptionDate" min="${toIsoDate(formatDate(bounds.start))}" max="${toIsoDate(formatDate(bounds.end))}">
+                    </label>
+                    <label>Duration
+                      <select data-field="exceptionDuration">
+                        <option value="1">Full day</option>
+                        <option value="0.5">Half day</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label>Task
+                    <select data-field="exceptionTask">${optionHtml}</select>
+                  </label>
+                  <label>Subtask
+                    <input data-field="exceptionSubtask" placeholder="Exactly as ICAI shows it">
+                  </label>
+                  <label>Other task note
+                    <input data-field="exceptionOther" placeholder="Optional">
+                  </label>
+                  <button class="secondary wide" type="button" data-action="add-exception">Add exception</button>
+                  <div class="exception-list" data-role="exceptions"></div>
+                </div>
+              </details>
+              <div class="status error" data-role="settings-error" hidden></div>
+              <button class="primary wide" type="button" data-action="preview">Preview this fortnight →</button>
+            </section>
+
+            <section class="section" data-section="preview">
+              <h2>Review before saving</h2>
+              <p class="intro">Existing mismatches are left untouched. Future dates and fortnight submission are outside this assistant.</p>
+              <div class="metrics">
+                <div class="metric"><strong data-metric="add">0</strong><span>to add</span></div>
+                <div class="metric"><strong data-metric="correct">0</strong><span>already right</span></div>
+                <div class="metric"><strong data-metric="conflicts">0</strong><span>review</span></div>
+              </div>
+              <div class="preview-list" data-role="preview-list"></div>
+              <div data-role="notices"></div>
+              <div class="actions">
+                <button class="secondary" type="button" data-action="back">← Edit</button>
+                <button class="primary" type="button" data-action="save">Save entries</button>
+              </div>
+            </section>
+
+            <section class="section" data-section="progress">
+              <h2 data-role="progress-title">Saving diary</h2>
+              <p class="intro">Keep this page open. Each row is verified before the next begins.</p>
+              <div class="progress-track"><div class="progress-bar" data-role="progress-bar"></div></div>
+              <div class="log" data-role="log"></div>
+              <div class="status" data-role="final-status"></div>
+              <button class="secondary wide" type="button" data-action="done" hidden>Close</button>
+            </section>
+          </main>
+        </div>
+      </aside>
+    `;
+
+    const query = (selector) => root.querySelector(selector);
+    const queryAll = (selector) => Array.from(root.querySelectorAll(selector));
+    const showSection = (name) => {
+      for (const section of queryAll(".section")) {
+        section.classList.toggle(
+          "active",
+          section.dataset.section === name,
+        );
+      }
+    };
+    const setSelect = (name, value) => {
+      const select = query(`[data-field="${name}"]`);
+      const matching = Array.from(select.options).find(
+        (option) => normalize(option.value) === normalize(value),
+      );
+      if (matching) select.value = matching.value;
+    };
+    setSelect("weekdayTask", settings.weekdayTask);
+    setSelect("weekendTask", settings.weekendTask);
+    setSelect("exceptionTask", settings.weekdayTask);
+
+    let currentSettings = settings;
+    let currentPlan = null;
+
+    function renderExceptions() {
+      const container = query('[data-role="exceptions"]');
+      if (!currentSettings.exceptions.length) {
+        container.innerHTML =
+          '<div class="intro">No exceptions. The usual rules apply every day.</div>';
+        return;
+      }
+      container.innerHTML = currentSettings.exceptions
+        .map(
+          (entry, index) => `
+            <div class="exception-item">
+              <span><strong>${escapeHtml(fromIsoDate(entry.date))}</strong> · ${entry.duration === 1 ? "full" : "half"} · ${escapeHtml(entry.task)} / ${escapeHtml(entry.subtask)}</span>
+              <button type="button" data-remove-exception="${index}" aria-label="Remove exception">Remove</button>
+            </div>`,
+        )
+        .join("");
+      for (const button of queryAll("[data-remove-exception]")) {
+        button.addEventListener("click", () => {
+          currentSettings.exceptions.splice(
+            Number(button.dataset.removeException),
+            1,
+          );
+          writeSettings(currentSettings);
+          renderExceptions();
+        });
+      }
+    }
+    renderExceptions();
+
+    query('[data-action="close"]').addEventListener("click", () => host.remove());
+    query('[data-action="done"]').addEventListener("click", () => host.remove());
+    query('[data-action="back"]').addEventListener("click", () =>
+      showSection("settings"),
+    );
+
+    query('[data-action="add-exception"]').addEventListener("click", () => {
+      const date = query('[data-field="exceptionDate"]').value;
+      const task = query('[data-field="exceptionTask"]').value;
+      const subtask = query('[data-field="exceptionSubtask"]').value.trim();
+      const duration = Number(
+        query('[data-field="exceptionDuration"]').value,
+      );
+      const otherTask = query('[data-field="exceptionOther"]').value.trim();
+      const error = query('[data-role="settings-error"]');
+      if (!date || !task || !subtask) {
+        error.hidden = false;
+        error.textContent = "Choose a date, task, and subtask for the exception.";
+        return;
+      }
+      error.hidden = true;
+      currentSettings.exceptions.push({
+        date,
+        duration,
+        task,
+        subtask,
+        otherTask,
+      });
+      currentSettings.exceptions.sort((left, right) =>
+        left.date.localeCompare(right.date),
+      );
+      writeSettings(currentSettings);
+      renderExceptions();
+      query('[data-field="exceptionSubtask"]').value = "";
+      query('[data-field="exceptionOther"]').value = "";
+    });
+
+    query('[data-action="preview"]').addEventListener("click", () => {
+      const error = query('[data-role="settings-error"]');
+      try {
+        currentSettings = {
+          ...currentSettings,
+          weekdayTask: query('[data-field="weekdayTask"]').value,
+          weekdaySubtask: query('[data-field="weekdaySubtask"]').value.trim(),
+          weekendTask: query('[data-field="weekendTask"]').value,
+          weekendSubtask: query('[data-field="weekendSubtask"]').value.trim(),
+        };
+        if (
+          !currentSettings.weekdayTask ||
+          !currentSettings.weekdaySubtask ||
+          !currentSettings.weekendTask ||
+          !currentSettings.weekendSubtask
+        ) {
+          throw new Error("Both usual rules need a task and subtask.");
+        }
+        writeSettings(currentSettings);
+        currentPlan = buildPlan(currentSettings, period, readRows());
+        error.hidden = true;
+
+        query('[data-metric="add"]').textContent = currentPlan.add.length;
+        query('[data-metric="correct"]').textContent =
+          currentPlan.already.length;
+        query('[data-metric="conflicts"]').textContent =
+          currentPlan.conflicts.length;
+        query('[data-role="preview-list"]').innerHTML = currentPlan.add.length
+          ? currentPlan.add
+              .map(
+                (entry) => `
+                  <div class="preview-row">
+                    <time>${escapeHtml(entry.date)}</time>
+                    <span>${entry.duration === 1 ? "Full day" : "Half day"} · ${escapeHtml(entry.task)} / ${escapeHtml(entry.subtask)}</span>
+                  </div>`,
+              )
+              .join("")
+          : '<div class="notice">Nothing new needs to be saved.</div>';
+
+        const notices = [];
+        if (currentPlan.conflicts.length) {
+          notices.push(
+            `<div class="notice error"><strong>Not changed:</strong> ${currentPlan.conflicts.map((item) => escapeHtml(item.date)).join(", ")} already contain different entries.</div>`,
+          );
+        }
+        if (currentPlan.futureDates) {
+          notices.push(
+            `<div class="notice">${currentPlan.futureDates} future date(s) are left alone.</div>`,
+          );
+        }
+        if (currentPlan.ignoredExceptions.length) {
+          notices.push(
+            `<div class="notice">Exceptions outside this fortnight were ignored: ${currentPlan.ignoredExceptions.map(escapeHtml).join(", ")}.</div>`,
+          );
+        }
+        query('[data-role="notices"]').innerHTML = notices.join("");
+        const saveButton = query('[data-action="save"]');
+        saveButton.disabled = currentPlan.add.length === 0;
+        saveButton.textContent = currentPlan.add.length
+          ? `Save ${currentPlan.add.length} ${currentPlan.add.length === 1 ? "entry" : "entries"}`
+          : "Nothing to save";
+        showSection("preview");
+      } catch (caught) {
+        error.hidden = false;
+        error.textContent = caught.message;
+      }
+    });
+
+    query('[data-action="save"]').addEventListener("click", async () => {
+      if (!currentPlan?.add.length) return;
+      const confirmed = diaryWindow.confirm(
+        `Save ${currentPlan.add.length} diary ${currentPlan.add.length === 1 ? "entry" : "entries"} to ICAI?\n\nThis does not submit the fortnight.`,
+      );
+      if (!confirmed) return;
+
+      showSection("progress");
+      const log = query('[data-role="log"]');
+      const bar = query('[data-role="progress-bar"]');
+      const status = query('[data-role="final-status"]');
+      const done = query('[data-action="done"]');
+      log.textContent = "";
+      status.textContent = "";
+      status.className = "status";
+
+      try {
+        for (let index = 0; index < currentPlan.add.length; index += 1) {
+          const entry = currentPlan.add[index];
+          log.textContent += `${entry.date} · saving…\n`;
+          await saveEntry(entry);
+          log.textContent += `${entry.date} · verified\n`;
+          bar.style.width = `${((index + 1) / currentPlan.add.length) * 100}%`;
+        }
+        status.classList.add("success");
+        status.textContent = `${currentPlan.add.length} ${currentPlan.add.length === 1 ? "entry" : "entries"} saved. Fortnight not submitted.`;
+        query('[data-role="progress-title"]').textContent = "Diary updated";
+      } catch (caught) {
+        status.classList.add("error");
+        status.textContent = caught.message;
+        log.textContent += `Stopped safely. Run Preview again to continue.\n`;
+        query('[data-role="progress-title"]').textContent = "Needs attention";
+      }
+      done.hidden = false;
+    });
+  };
+})(window);
